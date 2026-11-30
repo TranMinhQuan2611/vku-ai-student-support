@@ -1,6 +1,9 @@
 name: vku-ai-student-support
 
 services:
+  # ==========================================
+  # 1. POSTGRESQL DATABASE
+  # ==========================================
   postgres:
     image: postgres:16
     container_name: vku-postgres
@@ -23,6 +26,9 @@ services:
       timeout: 5s
       retries: 5
 
+  # ==========================================
+  # 2. N8N AUTOMATION
+  # ==========================================
   n8n:
     image: docker.n8n.io/n8nio/n8n:latest
     container_name: vku-n8n
@@ -42,6 +48,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+  # ==========================================
+  # 3. EXPRESSJS BACKEND
+  # ==========================================
   backend:
     image: vku-ai-backend:1.0
     container_name: vku-backend
@@ -69,6 +79,28 @@ services:
         condition: service_healthy
       n8n:
         condition: service_started
+
+  # ==========================================
+  # 4. REACTJS FRONTEND + NGINX
+  # ==========================================
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+
+    image: vku-ai-frontend:1.0
+    container_name: vku-frontend
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:8080:80"
+
+    depends_on:
+      - backend
+
+# ==========================================
+# DOCKER VOLUMES
+# ==========================================
 volumes:
   postgres_data:
   n8n_data:
