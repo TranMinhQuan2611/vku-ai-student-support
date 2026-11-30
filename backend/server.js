@@ -304,7 +304,7 @@ app.post('/api/ask', async (req, res) => {
 
     const webhookUrl =
       process.env.N8N_WEBHOOK_URL ||
-      'http://localhost:5678/webhook/student-question';
+      'http://localhost:5678/webhook/student-ai-gemini';
 
     const response = await axios.post(
       webhookUrl,
@@ -312,7 +312,7 @@ app.post('/api/ask', async (req, res) => {
         question: cleanQuestion
       },
       {
-        timeout: 15000,
+        timeout: 60000,
         headers: {
           'Content-Type': 'application/json'
         }
