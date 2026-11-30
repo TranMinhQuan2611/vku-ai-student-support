@@ -63,28 +63,84 @@ if (isProduction) {
   app.set('trust proxy', 1);
 }
 
-app.use(
-  session({
-    store: new PgSession({
-      pool,
-      tableName: 'session',
-      createTableIfMissing: false
-    }),
+// ==========================================
+// SESSION ADMIN
+// ==========================================
 
-    name: 'vku_admin_sid',
-    secret: process.env.SESSION_SECRET,
+const adminSession = session({
+  store: new PgSession({
+    pool,
+    tableName: 'session',
+    createTableIfMissing: false
+  }),
 
-    resave: false,
-    saveUninitialized: false,
+  name: 'vku_admin_sid',
+  secret: process.env.SESSION_SECRET,
 
-    cookie: {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: 'lax',
-      maxAge: 1000 * 60 * 60 * 2
-    }
-  })
-);
+  resave: false,
+  saveUninitialized: false,
+
+  cookie: {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: 'lax',
+    maxAge: 1000 * 60 * 60 * 2
+  }
+});
+
+// ==========================================
+// SESSION SINH VIÊN
+// ==========================================
+
+const studentSession = session({
+  store: new PgSession({
+    pool,
+    tableName: 'session',
+    createTableIfMissing: false
+  }),
+
+  name: 'vku_student_sid',
+
+  secret: crypto
+    .createHmac('sha256', process.env.SESSION_SECRET)
+    .update('vku-student-session')
+    .digest('hex'),
+
+  resave: false,
+  saveUninitialized: false,
+
+  cookie: {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: 'lax',
+    maxAge: 1000 * 60 * 60 * 24 * 7
+  }
+});
+
+// ==========================================
+// PHÂN LUỒNG SESSION
+// ==========================================
+
+app.use((req, res, next) => {
+  const requestPath = req.path;
+
+  const isAdminRoute =
+    requestPath === '/api/admin' ||
+    requestPath.startsWith('/api/admin/');
+
+  const isAdminFaqRoute =
+    (
+      requestPath === '/api/faqs' ||
+      requestPath.startsWith('/api/faqs/')
+    ) &&
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+
+  if (isAdminRoute || isAdminFaqRoute) {
+    return adminSession(req, res, next);
+  }
+
+  return studentSession(req, res, next);
+});
 
 // ==========================================
 // MIDDLEWARE KIỂM TRA QUYỀN ADMIN
@@ -103,7 +159,86 @@ function requireAdmin(req, res, next) {
 
   next();
 }
+// ==========================================
+// MIDDLEWARE KIỂM TRA QUYỀN SINH VIÊN
+// ==========================================
 
+async function requireStudent(req, res, next) {
+  try {
+    const studentId = req.session?.student?.id;
+
+    if (
+      !studentId ||
+      req.session.student.role !== 'student'
+    ) {
+      return res.status(401).json({
+        success: false,
+        message: 'Bạn cần đăng nhập tài khoản sinh viên.'
+      });
+    }
+
+    const result = await pool.query(
+      `
+      SELECT
+        id,
+        full_name,
+        email,
+        student_code,
+        role,
+        is_active,
+        email_verified
+      FROM students
+      WHERE id = $1
+      LIMIT 1
+      `,
+      [studentId]
+    );
+
+    const student = result.rows[0];
+
+    if (
+      !student ||
+      !student.is_active ||
+      student.role !== 'student'
+    ) {
+      return req.session.destroy((error) => {
+        if (error) {
+          console.error(
+            'Lỗi hủy session sinh viên:',
+            error.message
+          );
+        }
+
+        res.clearCookie('vku_student_sid', {
+          httpOnly: true,
+          secure: isProduction,
+          sameSite: 'lax',
+          path: '/'
+        });
+
+        return res.status(401).json({
+          success: false,
+          message: 'Tài khoản không tồn tại hoặc đã bị khóa.'
+        });
+      });
+    }
+
+    req.student = student;
+
+    next();
+
+  } catch (error) {
+    console.error(
+      'Lỗi xác thực sinh viên:',
+      error.message
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: 'Không thể xác thực tài khoản sinh viên.'
+    });
+  }
+}
 // ==========================================
 // API ĐĂNG NHẬP ADMIN
 // ==========================================
@@ -261,7 +396,419 @@ app.post('/api/admin/logout', (req, res) => {
     });
   });
 });
+// ==========================================
+// API ĐĂNG KÝ TÀI KHOẢN SINH VIÊN
+// ==========================================
 
+app.post('/api/student/register', async (req, res) => {
+  try {
+    const {
+      full_name,
+      email,
+      student_code,
+      password,
+      confirm_password
+    } = req.body || {};
+
+    // Kiểm tra dữ liệu bắt buộc
+    if (
+      typeof full_name !== 'string' ||
+      typeof email !== 'string' ||
+      typeof password !== 'string' ||
+      typeof confirm_password !== 'string'
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng nhập đầy đủ thông tin đăng ký.'
+      });
+    }
+
+    // Chuẩn hóa dữ liệu
+    const normalizedName = full_name.trim();
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const normalizedStudentCode =
+      typeof student_code === 'string'
+        ? student_code.trim().toUpperCase() || null
+        : null;
+
+    // Kiểm tra họ và tên
+    if (
+      normalizedName.length < 2 ||
+      normalizedName.length > 150
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Họ và tên phải từ 2 đến 150 ký tự.'
+      });
+    }
+
+    // Kiểm tra email
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (
+      !emailRegex.test(normalizedEmail) ||
+      normalizedEmail.length > 255
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Email không đúng định dạng.'
+      });
+    }
+
+    // Kiểm tra mã sinh viên
+    if (
+      normalizedStudentCode &&
+      !/^[A-Z0-9-]{1,30}$/.test(normalizedStudentCode)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Mã sinh viên không hợp lệ.'
+      });
+    }
+
+    // Kiểm tra mật khẩu
+    if (
+      password.length < 8 ||
+      Buffer.byteLength(password, 'utf8') > 72
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Mật khẩu phải có ít nhất 8 ký tự và không vượt quá 72 byte.'
+      });
+    }
+
+    // Kiểm tra xác nhận mật khẩu
+    if (password !== confirm_password) {
+      return res.status(400).json({
+        success: false,
+        message: 'Mật khẩu xác nhận không khớp.'
+      });
+    }
+
+    // Kiểm tra email đã tồn tại
+    const existingEmail = await pool.query(
+      `
+      SELECT id
+      FROM students
+      WHERE email = $1
+      LIMIT 1
+      `,
+      [normalizedEmail]
+    );
+
+    if (existingEmail.rows.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: 'Email này đã được đăng ký.'
+      });
+    }
+
+    // Kiểm tra mã sinh viên đã tồn tại
+    if (normalizedStudentCode) {
+      const existingStudentCode = await pool.query(
+        `
+        SELECT id
+        FROM students
+        WHERE student_code = $1
+        LIMIT 1
+        `,
+        [normalizedStudentCode]
+      );
+
+      if (existingStudentCode.rows.length > 0) {
+        return res.status(409).json({
+          success: false,
+          message: 'Mã sinh viên này đã được sử dụng.'
+        });
+      }
+    }
+
+    // Băm mật khẩu
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    // Tạo tài khoản sinh viên
+    const result = await pool.query(
+      `
+      INSERT INTO students (
+        full_name,
+        email,
+        student_code,
+        password_hash
+      )
+      VALUES ($1, $2, $3, $4)
+      RETURNING
+        id,
+        full_name,
+        email,
+        student_code,
+        role,
+        is_active,
+        email_verified,
+        created_at
+      `,
+      [
+        normalizedName,
+        normalizedEmail,
+        normalizedStudentCode,
+        passwordHash
+      ]
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: 'Đăng ký tài khoản thành công.',
+      student: result.rows[0]
+    });
+
+  } catch (error) {
+    // Xử lý trường hợp dữ liệu bị trùng
+    if (error.code === '23505') {
+      return res.status(409).json({
+        success: false,
+        message: 'Email hoặc mã sinh viên đã được sử dụng.'
+      });
+    }
+
+    console.error(
+      'Lỗi đăng ký sinh viên:',
+      error.code || 'UNKNOWN_ERROR'
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: 'Không thể đăng ký tài khoản. Vui lòng thử lại.'
+    });
+  }
+});
+// ==========================================
+// API ĐĂNG NHẬP SINH VIÊN
+// ==========================================
+
+app.post('/api/student/login', async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+
+    // Kiểm tra dữ liệu đầu vào
+    if (
+      typeof email !== 'string' ||
+      typeof password !== 'string' ||
+      !email.trim() ||
+      !password ||
+      email.trim().length > 255 ||
+      Buffer.byteLength(password, 'utf8') > 72
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng nhập email và mật khẩu hợp lệ.'
+      });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+
+    // Tìm tài khoản sinh viên
+    const result = await pool.query(
+      `
+      SELECT
+        id,
+        full_name,
+        email,
+        student_code,
+        password_hash,
+        role,
+        is_active,
+        email_verified
+      FROM students
+      WHERE email = $1
+      LIMIT 1
+      `,
+      [normalizedEmail]
+    );
+
+    const student = result.rows[0];
+
+    // Kiểm tra tài khoản
+    if (!student || student.role !== 'student') {
+      return res.status(401).json({
+        success: false,
+        message: 'Email hoặc mật khẩu không chính xác.'
+      });
+    }
+
+    // Kiểm tra mật khẩu
+    const passwordValid = await bcrypt.compare(
+      password,
+      student.password_hash
+    );
+
+    if (!passwordValid) {
+      return res.status(401).json({
+        success: false,
+        message: 'Email hoặc mật khẩu không chính xác.'
+      });
+    }
+
+    // Kiểm tra tài khoản bị khóa
+    if (!student.is_active) {
+      return res.status(403).json({
+        success: false,
+        message: 'Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.'
+      });
+    }
+
+    // Tạo session mới để chống session fixation
+    await new Promise((resolve, reject) => {
+      req.session.regenerate((error) => {
+        if (error) {
+          return reject(error);
+        }
+
+        resolve();
+      });
+    });
+
+    // Lưu thông tin xác thực vào session
+    req.session.student = {
+      id: student.id,
+      role: student.role
+    };
+
+    // Cập nhật thời gian đăng nhập
+    await pool.query(
+      `
+      UPDATE students
+      SET last_login_at = NOW()
+      WHERE id = $1
+      `,
+      [student.id]
+    );
+
+    // Lưu session vào PostgreSQL
+    await new Promise((resolve, reject) => {
+      req.session.save((error) => {
+        if (error) {
+          return reject(error);
+        }
+
+        resolve();
+      });
+    });
+
+    // Trả về thông tin sinh viên
+    return res.json({
+      success: true,
+      message: 'Đăng nhập thành công.',
+      student: {
+        id: student.id,
+        full_name: student.full_name,
+        email: student.email,
+        student_code: student.student_code,
+        role: student.role,
+        email_verified: student.email_verified
+      }
+    });
+
+  } catch (error) {
+    // Hủy session nếu quá trình đăng nhập gặp lỗi
+    if (req.session?.student) {
+      await new Promise((resolve) => {
+        req.session.destroy(() => resolve());
+      });
+
+      res.clearCookie('vku_student_sid', {
+        httpOnly: true,
+        secure: isProduction,
+        sameSite: 'lax',
+        path: '/'
+      });
+    }
+
+    console.error(
+      'Lỗi đăng nhập sinh viên:',
+      error.code || 'UNKNOWN_ERROR'
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: 'Không thể đăng nhập. Vui lòng thử lại.'
+    });
+  }
+});
+// ==========================================
+// API KIỂM TRA PHIÊN ĐĂNG NHẬP SINH VIÊN
+// ==========================================
+
+app.get(
+  '/api/student/me',
+  requireStudent,
+  (req, res) => {
+    res.set('Cache-Control', 'no-store');
+
+    return res.json({
+      success: true,
+      authenticated: true,
+
+      student: {
+        id: req.student.id,
+        full_name: req.student.full_name,
+        email: req.student.email,
+        student_code: req.student.student_code,
+        role: req.student.role,
+        is_active: req.student.is_active,
+        email_verified: req.student.email_verified
+      }
+    });
+  }
+);
+// ==========================================
+// API ĐĂNG XUẤT SINH VIÊN
+// ==========================================
+
+app.post('/api/student/logout', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+
+  const clearStudentCookie = () => {
+    res.clearCookie('vku_student_sid', {
+      httpOnly: true,
+      secure: isProduction,
+      sameSite: 'lax',
+      path: '/'
+    });
+  };
+
+  // Trường hợp không có session
+  if (!req.session) {
+    clearStudentCookie();
+
+    return res.json({
+      success: true,
+      message: 'Đã đăng xuất.'
+    });
+  }
+
+  // Hủy session trong PostgreSQL
+  req.session.destroy((error) => {
+    if (error) {
+      console.error(
+        'Lỗi đăng xuất sinh viên:',
+        error.message
+      );
+
+      return res.status(500).json({
+        success: false,
+        message: 'Không thể đăng xuất. Vui lòng thử lại.'
+      });
+    }
+
+    // Xóa cookie sinh viên
+    clearStudentCookie();
+
+    return res.json({
+      success: true,
+      message: 'Đăng xuất thành công.'
+    });
+  });
+});
 // ==========================================
 // API 1: KIỂM TRA BACKEND
 // ==========================================
