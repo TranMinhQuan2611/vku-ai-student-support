@@ -54,6 +54,11 @@ services:
   # ==========================================
   backend:
     image: vku-ai-backend:1.0
+
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+
     container_name: vku-backend
     restart: unless-stopped
 
