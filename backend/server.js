@@ -823,11 +823,14 @@ app.get('/api/health', (req, res) => {
 
 // ==========================================
 // API 2: GỬI CÂU HỎI ĐẾN N8N
-// VÀ LƯU LỊCH SỬ
+// VÀ LƯU LỊCH SỬ THEO TÀI KHOẢN SINH VIÊN
 // ==========================================
 
-app.post('/api/ask', async (req, res) => {
+app.post('/api/ask', requireStudent, async (req, res) => {
   try {
+    // Lấy ID sinh viên từ phiên đăng nhập đã xác thực
+    const studentId = req.student.id;
+
     const question = req.body?.question;
 
     if (
@@ -883,6 +886,7 @@ app.post('/api/ask', async (req, res) => {
     }
 
     try {
+      // Lưu lịch sử theo tài khoản sinh viên
       const saveResult = await pool.query(
         `
         INSERT INTO chat_history (
@@ -890,9 +894,10 @@ app.post('/api/ask', async (req, res) => {
           answer,
           matched,
           faq_id,
-          category
+          category,
+          student_id
         )
-        VALUES ($1, $2, $3, $4, $5)
+        VALUES ($1, $2, $3, $4, $5, $6)
         RETURNING id, created_at
         `,
         [
@@ -907,7 +912,8 @@ app.post('/api/ask', async (req, res) => {
             : null,
           typeof aiResult.category === 'string'
             ? aiResult.category
-            : null
+            : null,
+          studentId
         ]
       );
 
@@ -943,7 +949,6 @@ app.post('/api/ask', async (req, res) => {
     });
   }
 });
-
 // ==========================================
 // API 3: LẤY DANH SÁCH FAQ
 // ==========================================
@@ -987,12 +992,16 @@ app.get('/api/faqs', async (req, res) => {
 });
 
 // ==========================================
-// API 4: LẤY LỊCH SỬ HỘI THOẠI
+// API 4: LẤY LỊCH SỬ HỘI THOẠI CÁ NHÂN
+// CHỈ SINH VIÊN ĐÃ ĐĂNG NHẬP
 // ==========================================
 
-app.get('/api/history', async (req, res) => {
+app.get('/api/history', requireStudent, async (req, res) => {
   try {
-    const result = await pool.query(`
+    const studentId = req.student.id;
+
+    const result = await pool.query(
+      `
       SELECT
         id,
         question,
@@ -1002,9 +1011,14 @@ app.get('/api/history', async (req, res) => {
         category,
         created_at
       FROM chat_history
+      WHERE student_id = $1
       ORDER BY created_at DESC, id DESC
       LIMIT 100
-    `);
+      `,
+      [studentId]
+    );
+
+    res.set('Cache-Control', 'no-store');
 
     return res.json({
       success: true,
@@ -1014,7 +1028,7 @@ app.get('/api/history', async (req, res) => {
 
   } catch (error) {
     console.error(
-      'Lỗi lấy lịch sử hội thoại:',
+      'Lỗi lấy lịch sử hội thoại cá nhân:',
       error.message
     );
 
@@ -1026,12 +1040,14 @@ app.get('/api/history', async (req, res) => {
 });
 
 // ==========================================
-// API 5: XÓA MỘT MỤC LỊCH SỬ
+// API 5: XÓA MỘT HỘI THOẠI CÁ NHÂN
+// CHỈ SINH VIÊN SỞ HỮU HỘI THOẠI
 // ==========================================
 
-app.delete('/api/history/:id', async (req, res) => {
+app.delete('/api/history/:id', requireStudent, async (req, res) => {
   try {
     const id = Number(req.params.id);
+    const studentId = req.student.id;
 
     if (
       !Number.isSafeInteger(id) ||
@@ -1047,9 +1063,10 @@ app.delete('/api/history/:id', async (req, res) => {
       `
       DELETE FROM chat_history
       WHERE id = $1
+        AND student_id = $2
       RETURNING id
       `,
-      [id]
+      [id, studentId]
     );
 
     if (result.rowCount === 0) {
@@ -1067,7 +1084,7 @@ app.delete('/api/history/:id', async (req, res) => {
 
   } catch (error) {
     console.error(
-      'Lỗi xóa lịch sử:',
+      'Lỗi xóa lịch sử cá nhân:',
       error.message
     );
 
@@ -1079,30 +1096,86 @@ app.delete('/api/history/:id', async (req, res) => {
 });
 
 // ==========================================
-// API 6: XÓA TOÀN BỘ LỊCH SỬ
+// API 6: XÓA TOÀN BỘ LỊCH SỬ CÁ NHÂN
+// KHÔNG ẢNH HƯỞNG ĐẾN SINH VIÊN KHÁC
 // ==========================================
 
-app.delete('/api/history', async (req, res) => {
+app.delete('/api/history', requireStudent, async (req, res) => {
   try {
-    const result = await pool.query(`
+    const studentId = req.student.id;
+
+    const result = await pool.query(
+      `
       DELETE FROM chat_history
-    `);
+      WHERE student_id = $1
+      `,
+      [studentId]
+    );
 
     return res.json({
       success: true,
-      message: 'Đã xóa toàn bộ lịch sử hội thoại.',
+      message: 'Đã xóa toàn bộ lịch sử hội thoại cá nhân.',
       deleted_count: result.rowCount
     });
 
   } catch (error) {
     console.error(
-      'Lỗi xóa toàn bộ lịch sử:',
+      'Lỗi xóa toàn bộ lịch sử cá nhân:',
       error.message
     );
 
     return res.status(500).json({
       success: false,
       message: 'Không thể xóa toàn bộ lịch sử.'
+    });
+  }
+});
+
+// ==========================================
+// API ADMIN: LẤY LỊCH SỬ HỘI THOẠI HỆ THỐNG
+// CHỈ QUẢN TRỊ VIÊN
+// ==========================================
+
+app.get('/api/admin/history', requireAdmin, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `
+      SELECT
+        ch.id,
+        ch.question,
+        ch.answer,
+        ch.matched,
+        ch.faq_id,
+        ch.category,
+        ch.created_at,
+        ch.student_id,
+        s.full_name AS student_name,
+        s.student_code
+      FROM chat_history ch
+      LEFT JOIN students s
+        ON ch.student_id = s.id
+      ORDER BY ch.created_at DESC, ch.id DESC
+      LIMIT 100
+      `
+    );
+
+    res.set('Cache-Control', 'no-store');
+
+    return res.json({
+      success: true,
+      total: result.rows.length,
+      history: result.rows
+    });
+
+  } catch (error) {
+    console.error(
+      'Lỗi lấy lịch sử hệ thống:',
+      error.message
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: 'Không thể tải lịch sử hệ thống.'
     });
   }
 });

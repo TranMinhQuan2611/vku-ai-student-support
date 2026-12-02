@@ -124,10 +124,12 @@ const [supportFormMessage, setSupportFormMessage] = useState('');
     setError('');
 
     const [healthResult, faqResult, historyResult] =
-      await Promise.allSettled([
+            await Promise.allSettled([
         fetch(`${API_BASE}/api/health`),
         fetch(`${API_BASE}/api/faqs`),
-        fetch(`${API_BASE}/api/history`),
+        fetch(`${API_BASE}/api/admin/history`, {
+          credentials: 'include',
+        }),
       ]);
 
     if (healthResult.status === 'fulfilled') {
