@@ -862,7 +862,7 @@ app.post('/api/ask', requireStudent, async (req, res) => {
         question: cleanQuestion
       },
       {
-        timeout: 60000,
+        timeout: 75000,
         headers: {
           'Content-Type': 'application/json'
         }
