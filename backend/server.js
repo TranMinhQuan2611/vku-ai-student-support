@@ -2052,6 +2052,7 @@ app.get(
         `
           SELECT
             id,
+            student_id,
             student_name,
             student_email,
             subject,
@@ -2160,7 +2161,20 @@ app.patch(
             admin_response = COALESCE($3, admin_response),
             updated_at = NOW()
           WHERE id = $4
-          RETURNING *
+          RETURNING
+            id,
+            student_id,
+            student_name,
+            student_email,
+            subject,
+            description,
+            category,
+            assigned_department,
+            status,
+            priority,
+            admin_response,
+            created_at,
+            updated_at
         `,
         [
           status ?? null,
