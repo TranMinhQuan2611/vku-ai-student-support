@@ -1673,18 +1673,14 @@ function cleanSupportText(value, maxLength) {
 // POST /api/support-requests
 // ==========================================
 
-app.post('/api/support-requests', async (req, res) => {
+app.post('/api/support-requests', requireStudent, async (req, res) => {
   try {
-    const studentName = cleanSupportText(
-      req.body?.student_name,
-      150
-    );
+    // Lấy thông tin từ tài khoản sinh viên đã xác thực
+    const studentId = req.student.id;
+    const studentName = req.student.full_name;
+    const studentEmail = req.student.email;
 
-    const studentEmail = cleanSupportText(
-      req.body?.student_email,
-      255
-    );
-
+    // Lấy nội dung yêu cầu từ Frontend
     const subject = cleanSupportText(
       req.body?.subject,
       255
@@ -1700,6 +1696,7 @@ app.post('/api/support-requests', async (req, res) => {
       100
     );
 
+    // Kiểm tra thông tin bắt buộc
     if (
       !studentName ||
       !studentEmail ||
@@ -1712,6 +1709,7 @@ app.post('/api/support-requests', async (req, res) => {
       });
     }
 
+    // Kiểm tra độ dài dữ liệu
     if (
       studentName.length > 150 ||
       studentEmail.length > 255 ||
@@ -1725,6 +1723,7 @@ app.post('/api/support-requests', async (req, res) => {
       });
     }
 
+    // Kiểm tra định dạng email
     const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
     if (!emailPattern.test(studentEmail)) {
@@ -1734,6 +1733,7 @@ app.post('/api/support-requests', async (req, res) => {
       });
     }
 
+    // Kiểm tra danh mục yêu cầu
     if (!Object.hasOwn(SUPPORT_DEPARTMENTS, category)) {
       return res.status(400).json({
         success: false,
@@ -1741,46 +1741,55 @@ app.post('/api/support-requests', async (req, res) => {
       });
     }
 
+    // Tự động xác định phòng ban phụ trách
     const assignedDepartment = SUPPORT_DEPARTMENTS[category];
-// Tạo mã tra cứu ngẫu nhiên gồm 32 byte (256 bit).
-const lookupToken = crypto.randomBytes(32).toString('hex');
 
-// Chỉ lưu giá trị băm SHA-256 vào PostgreSQL.
-const lookupTokenHash = crypto
-  .createHash('sha256')
-  .update(lookupToken)
-  .digest('hex');
+    // Tạo mã tra cứu bảo mật 256 bit
+    const lookupToken = crypto.randomBytes(32).toString('hex');
+
+    // Chỉ lưu mã băm SHA-256 vào PostgreSQL
+    const lookupTokenHash = crypto
+      .createHash('sha256')
+      .update(lookupToken)
+      .digest('hex');
+
+    // Lưu yêu cầu hỗ trợ theo tài khoản sinh viên
     const result = await pool.query(
-  `
-    INSERT INTO support_requests (
-      student_name,
-      student_email,
-      subject,
-      description,
-      category,
-      assigned_department,
-      lookup_token_hash
-    )
-    VALUES ($1, $2, $3, $4, $5, $6, $7)
-    RETURNING
-      id,
-      subject,
-      category,
-      assigned_department,
-      status,
-      priority,
-      created_at
-  `,
-  [
-    studentName,
-    studentEmail,
-    subject,
-    description,
-    category,
-    assignedDepartment,
-    lookupTokenHash
-  ]
-);
+      `
+      INSERT INTO support_requests (
+        student_name,
+        student_email,
+        subject,
+        description,
+        category,
+        assigned_department,
+        lookup_token_hash,
+        student_id
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      RETURNING
+        id,
+        student_id,
+        subject,
+        category,
+        assigned_department,
+        status,
+        priority,
+        created_at
+      `,
+      [
+        studentName,
+        studentEmail,
+        subject,
+        description,
+        category,
+        assignedDepartment,
+        lookupTokenHash,
+        studentId
+      ]
+    );
+
+    res.set('Cache-Control', 'no-store');
 
     return res.status(201).json({
       success: true,
@@ -1792,7 +1801,10 @@ const lookupTokenHash = crypto
     });
 
   } catch (error) {
-    console.error('Lỗi tạo yêu cầu hỗ trợ:', error);
+    console.error(
+      'Lỗi tạo yêu cầu hỗ trợ:',
+      error.message
+    );
 
     return res.status(500).json({
       success: false,
@@ -1800,8 +1812,130 @@ const lookupTokenHash = crypto
     });
   }
 });
+// ==========================================
+// API: LẤY DANH SÁCH YÊU CẦU HỖ TRỢ CÁ NHÂN
+// GET /api/support-requests
+// CHỈ SINH VIÊN ĐÃ ĐĂNG NHẬP
+// ==========================================
+
+app.get('/api/support-requests', requireStudent, async (req, res) => {
+  try {
+    const studentId = req.student.id;
+
+    const result = await pool.query(
+      `
+      SELECT
+        id,
+        subject,
+        description,
+        category,
+        assigned_department,
+        status,
+        priority,
+        admin_response,
+        created_at,
+        updated_at
+      FROM support_requests
+      WHERE student_id = $1
+      ORDER BY created_at DESC, id DESC
+      LIMIT 100
+      `,
+      [studentId]
+    );
+
+    res.set('Cache-Control', 'no-store');
+
+    return res.json({
+      success: true,
+      total: result.rows.length,
+      requests: result.rows
+    });
+
+  } catch (error) {
+    console.error(
+      'Lỗi lấy danh sách yêu cầu hỗ trợ cá nhân:',
+      error.message
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: 'Không thể tải danh sách yêu cầu hỗ trợ.'
+    });
+  }
+});
+
 
 // ==========================================
+// ==========================================
+// ==========================================
+// API: XEM CHI TIẾT YÊU CẦU HỖ TRỢ CÁ NHÂN
+// GET /api/support-requests/:id
+// ==========================================
+
+app.get('/api/support-requests/:id', requireStudent, async (req, res) => {
+  try {
+    const studentId = req.student.id;
+    const requestId = Number(req.params.id);
+
+    if (
+      !Number.isSafeInteger(requestId) ||
+      requestId <= 0 ||
+      requestId > 2147483647
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'ID yêu cầu không hợp lệ.'
+      });
+    }
+
+    const result = await pool.query(
+      `
+      SELECT
+        id,
+        subject,
+        description,
+        category,
+        assigned_department,
+        status,
+        priority,
+        admin_response,
+        created_at,
+        updated_at
+      FROM support_requests
+      WHERE id = $1
+        AND student_id = $2
+      LIMIT 1
+      `,
+      [requestId, studentId]
+    );
+
+    res.set('Cache-Control', 'no-store');
+
+    if (result.rowCount === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Không tìm thấy yêu cầu hỗ trợ.'
+      });
+    }
+
+    return res.json({
+      success: true,
+      request: result.rows[0]
+    });
+
+  } catch (error) {
+    console.error(
+      'Lỗi lấy chi tiết yêu cầu hỗ trợ:',
+      error.message
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: 'Không thể tải chi tiết yêu cầu hỗ trợ.'
+    });
+  }
+});
+
 // ==========================================
 // API: SINH VIÊN TRA CỨU YÊU CẦU HỖ TRỢ
 // POST /api/support-requests/lookup
@@ -1809,9 +1943,11 @@ const lookupTokenHash = crypto
 
 app.post('/api/support-requests/lookup', async (req, res) => {
   try {
+    res.set('Cache-Control', 'no-store');
+
     const lookupToken = req.body?.lookup_token;
 
-    // Kiểm tra mã tra cứu
+    // Kiem tra dinh dang ma tra cuu
     if (
       typeof lookupToken !== 'string' ||
       !/^[a-fA-F0-9]{64}$/.test(lookupToken)
@@ -1822,41 +1958,67 @@ app.post('/api/support-requests/lookup', async (req, res) => {
       });
     }
 
-    // Băm mã tra cứu để so sánh với PostgreSQL
+    // Bam ma tra cuu bang SHA-256
     const lookupTokenHash = crypto
       .createHash('sha256')
       .update(lookupToken.toLowerCase())
       .digest('hex');
 
-    // Tìm yêu cầu theo mã băm
+    // Xac dinh tai khoan sinh vien dang dang nhap
+    let studentId = null;
+
+    if (
+      req.session?.student?.id &&
+      req.session.student.role === 'student'
+    ) {
+      const studentResult = await pool.query(
+        `
+        SELECT id
+        FROM students
+        WHERE id = $1
+          AND is_active = true
+          AND role = 'student'
+        LIMIT 1
+        `,
+        [req.session.student.id]
+      );
+
+      if (studentResult.rowCount > 0) {
+        studentId = studentResult.rows[0].id;
+      }
+    }
+
+    // Chi cho phep tra cuu yeu cau cu hoac yeu cau cua chinh minh
     const result = await pool.query(
       `
-        SELECT
-          id,
-          subject,
-          category,
-          assigned_department,
-          status,
-          priority,
-          admin_response,
-          created_at,
-          updated_at
-        FROM support_requests
-        WHERE lookup_token_hash = $1
-        LIMIT 1
+      SELECT
+        id,
+        subject,
+        category,
+        assigned_department,
+        status,
+        priority,
+        admin_response,
+        created_at,
+        updated_at
+      FROM support_requests
+      WHERE lookup_token_hash = $1
+        AND (
+          student_id IS NULL
+          OR student_id = $2
+        )
+      LIMIT 1
       `,
-      [lookupTokenHash]
+      [lookupTokenHash, studentId]
     );
 
-    // Không tìm thấy yêu cầu
     if (result.rowCount === 0) {
       return res.status(404).json({
         success: false,
-        message: 'Không tìm thấy yêu cầu với mã tra cứu này.'
+        message: 'Không tìm thấy yêu cầu hoặc bạn không có quyền truy cập.'
       });
     }
 
-    // Trả kết quả cho sinh viên
     return res.json({
       success: true,
       message: 'Tra cứu yêu cầu hỗ trợ thành công.',
@@ -1864,7 +2026,10 @@ app.post('/api/support-requests/lookup', async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Lỗi tra cứu yêu cầu hỗ trợ:', error);
+    console.error(
+      'Lỗi tra cứu yêu cầu hỗ trợ:',
+      error.message
+    );
 
     return res.status(500).json({
       success: false,
@@ -1872,6 +2037,8 @@ app.post('/api/support-requests/lookup', async (req, res) => {
     });
   }
 });
+
+// ==========================================
 // API: ADMIN XEM DANH SÁCH YÊU CẦU
 // GET /api/admin/support-requests
 // ==========================================
