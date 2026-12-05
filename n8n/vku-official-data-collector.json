@@ -1,0 +1,163 @@
+{
+  "name": "VKU Official Data Collector",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "0af5b861-c86d-41c3-b234-ee689e57c5a5",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n    id AS source_id,\n    name,\n    base_url,\n    source_url,\n    category,\n    source_type,\n    is_active,\n    sync_enabled\nFROM knowledge_sources\nWHERE source_url =\n    'https://daotao.vku.udn.vn/vku-thong-bao-ctsv'\nLIMIT 1;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        224,
+        0
+      ],
+      "id": "a3a5dc85-3efc-4759-8667-f420b19bb2de",
+      "name": "Load VKU Knowledge Sources",
+      "credentials": {
+        "postgres": {
+          "id": "6IBN7BFKtUzuXOwR",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=\t{{ $json.source_url }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "html"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        0
+      ],
+      "id": "907262b9-5b93-4933-bff6-127ab1256c8c",
+      "name": "Fetch VKU Source HTML"
+    },
+    {
+      "parameters": {
+        "operation": "extractHtmlContent",
+        "dataPropertyName": "html",
+        "extractionValues": {
+          "values": [
+            {
+              "key": "article_links",
+              "cssSelector": "a[href*=\"/thong-bao-ctsv/\"][href$=\".html\"]",
+              "returnValue": "attribute",
+              "attribute": "href",
+              "returnArray": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.html",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "9add7d77-d658-4b48-ab62-928fa791c52c",
+      "name": "Extract Article Links"
+    },
+    {
+      "parameters": {
+        "jsCode": "// VKU Official Data Collector\n// Filter and normalize official article links\n\nconst source = $('Load VKU Knowledge Sources').first().json;\n\nconst links = $input.first().json.article_links;\n\nif (!Array.isArray(links) || links.length === 0) {\n    throw new Error('No VKU article links found');\n}\n\nconst allowedOrigin = 'https://daotao.vku.udn.vn';\n\nconst seen = new Set();\nconst articles = [];\n\n// Only collect explicitly selected public announcements\n// during the pilot test.\n\nconst pilotArticleIds = ['1402', '1403', '1387'];\n\nfor (const link of links) {\n\n    if (typeof link !== 'string') {\n        continue;\n    }\n\n    let url = link.trim();\n\n    // Convert relative URLs to absolute URLs\n    if (url.startsWith('/thong-bao-ctsv/')) {\n        url = allowedOrigin + url;\n    }\n\n    // Allow only official VKU article URLs\n    const match = url.match(\n        /^https:\\/\\/daotao\\.vku\\.udn\\.vn\\/thong-bao-ctsv\\/[a-zA-Z0-9-]+-(\\d+)\\.html$/\n    );\n\n    if (!match) {\n        continue;\n    }\n\n    const externalId = match[1];\n\n    // Skip duplicate articles\n    if (seen.has(externalId)) {\n        continue;\n    }\n\n    // Only process selected pilot articles\n    if (!pilotArticleIds.includes(externalId)) {\n        continue;\n    }\n\n    seen.add(externalId);\n\n    articles.push({\n        json: {\n            source_id: source.source_id,\n            source_name: source.name,\n            category: source.category,\n            external_id: externalId,\n            article_url: url,\n            document_type: 'html',\n            collection_mode: 'pilot',\n            verification_status: 'pending'\n        }\n    });\n}\n\nif (articles.length === 0) {\n    throw new Error('No approved pilot articles found');\n}\n\nreturn articles;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ],
+      "id": "f3dd9705-b548-4415-b046-0a872cfd042a",
+      "name": "Filter Official Article Links"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Load VKU Knowledge Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load VKU Knowledge Sources": {
+      "main": [
+        [
+          {
+            "node": "Fetch VKU Source HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch VKU Source HTML": {
+      "main": [
+        [
+          {
+            "node": "Extract Article Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Article Links": {
+      "main": [
+        [
+          {
+            "node": "Filter Official Article Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "401ec2c1-891c-4aa2-b89b-9838779606c0",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "6aee891d9e6967f9d73c4d6bc6f33f4996933877a65289c00a14b8ec1fc75693"
+  },
+  "nodeGroups": [],
+  "id": "52Li59f27JsSL6tF",
+  "tags": []
+}
