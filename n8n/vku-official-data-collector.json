@@ -98,6 +98,104 @@
       ],
       "id": "f3dd9705-b548-4415-b046-0a872cfd042a",
       "name": "Filter Official Article Links"
+    },
+    {
+      "parameters": {
+        "options": {
+          "reset": false
+        }
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1120,
+        0
+      ],
+      "id": "49534d95-8fcf-48b5-9e72-85e4de66043c",
+      "name": "Process VKU Articles"
+    },
+    {
+      "parameters": {
+        "url": "=\t{{ $json.article_url }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "article_html"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1344,
+        96
+      ],
+      "id": "44845098-4b5e-46cb-8558-d95a5cb6176e",
+      "name": "Fetch Article HTML"
+    },
+    {
+      "parameters": {
+        "operation": "extractHtmlContent",
+        "dataPropertyName": "article_html",
+        "extractionValues": {
+          "values": [
+            {
+              "key": "title",
+              "cssSelector": "#page-title"
+            },
+            {
+              "key": "\tcontent_text",
+              "cssSelector": "\tarticle.node-baiviet .field-name-body"
+            },
+            {
+              "key": "content_html",
+              "cssSelector": "article.node-baiviet .field-name-body",
+              "returnValue": "html"
+            },
+            {
+              "key": "\tpublished_raw",
+              "cssSelector": "\tarticle.node-baiviet .submitted"
+            },
+            {
+              "key": "\tattachment_links",
+              "cssSelector": "\t.field-name-field-file-dinh-kem a[href]",
+              "returnValue": "attribute",
+              "attribute": "\thref",
+              "returnArray": true
+            },
+            {
+              "key": "\tinline_links",
+              "cssSelector": "\tarticle.node-baiviet .field-name-body a[href]",
+              "returnValue": "attribute",
+              "attribute": "\thref",
+              "returnArray": true
+            },
+            {
+              "key": "\ttables_html",
+              "cssSelector": "\tarticle.node-baiviet .field-name-body table",
+              "returnValue": "html",
+              "returnArray": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.html",
+      "typeVersion": 1.2,
+      "position": [
+        1568,
+        96
+      ],
+      "id": "ec2c50dc-4662-4b55-93d5-a01639aad721",
+      "name": "Extract Article Content"
     }
   ],
   "pinData": {},
@@ -145,6 +243,40 @@
           }
         ]
       ]
+    },
+    "Filter Official Article Links": {
+      "main": [
+        [
+          {
+            "node": "Process VKU Articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process VKU Articles": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Fetch Article HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Article HTML": {
+      "main": [
+        [
+          {
+            "node": "Extract Article Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
@@ -152,7 +284,7 @@
     "executionOrder": "v1",
     "binaryMode": "separate"
   },
-  "versionId": "401ec2c1-891c-4aa2-b89b-9838779606c0",
+  "versionId": "f5024eae-d009-46db-afc5-18c2123d9dab",
   "meta": {
     "templateCredsSetupCompleted": true,
     "instanceId": "6aee891d9e6967f9d73c4d6bc6f33f4996933877a65289c00a14b8ec1fc75693"
