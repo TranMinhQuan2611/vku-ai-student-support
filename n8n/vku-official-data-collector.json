@@ -152,8 +152,8 @@
               "cssSelector": "#page-title"
             },
             {
-              "key": "\tcontent_text",
-              "cssSelector": "\tarticle.node-baiviet .field-name-body"
+              "key": "content_text",
+              "cssSelector": "article.node-baiviet .field-name-body"
             },
             {
               "key": "content_html",
@@ -161,26 +161,26 @@
               "returnValue": "html"
             },
             {
-              "key": "\tpublished_raw",
-              "cssSelector": "\tarticle.node-baiviet .submitted"
+              "key": "published_raw",
+              "cssSelector": "article.node-baiviet .submitted"
             },
             {
-              "key": "\tattachment_links",
-              "cssSelector": "\t.field-name-field-file-dinh-kem a[href]",
+              "key": "attachment_links",
+              "cssSelector": ".field-name-field-file-dinh-kem a[href]",
               "returnValue": "attribute",
-              "attribute": "\thref",
+              "attribute": "href",
               "returnArray": true
             },
             {
-              "key": "\tinline_links",
-              "cssSelector": "\tarticle.node-baiviet .field-name-body a[href]",
+              "key": "inline_links",
+              "cssSelector": "article.node-baiviet .field-name-body a[href]",
               "returnValue": "attribute",
-              "attribute": "\thref",
+              "attribute": "href",
               "returnArray": true
             },
             {
-              "key": "\ttables_html",
-              "cssSelector": "\tarticle.node-baiviet .field-name-body table",
+              "key": "tables_html",
+              "cssSelector": "article.node-baiviet .field-name-body table",
               "returnValue": "html",
               "returnArray": true
             }
@@ -196,6 +196,47 @@
       ],
       "id": "ec2c50dc-4662-4b55-93d5-a01639aad721",
       "name": "Extract Article Content"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const extracted = $json;\n\n// Retrieve original article metadata\nconst article = $('Process VKU Articles').item.json;\n\n// Normalize text while preserving paragraphs\nfunction normalizeText(value) {\n    return String(value ?? '')\n        .normalize('NFC')\n        .replace(/\\r\\n?/g, '\\n')\n        .replace(/\\u00A0/g, ' ')\n        .replace(/[\\u200B\\uFEFF]/g, '')\n        .replace(/[ \\t]+/g, ' ')\n        .replace(/ *\\n */g, '\\n')\n        .replace(/\\n{3,}/g, '\\n\\n')\n        .trim();\n}\n\n// Normalize article title\nfunction normalizeTitle(value) {\n    return normalizeText(value)\n        .replace(/\\s+/g, ' ')\n        .trim();\n}\n\n// Convert publication date to YYYY-MM-DD\nfunction normalizeDate(value) {\n    const text = String(value ?? '');\n\n    const match = text.match(\n        /(\\d{2})[\\/.-](\\d{2})[\\/.-](\\d{4})/\n    );\n\n    if (!match) {\n        return null;\n    }\n\n    const [, day, month, year] = match;\n\n    const isoDate = `${year}-${month}-${day}`;\n    const date = new Date(`${isoDate}T00:00:00Z`);\n\n    if (\n        Number.isNaN(date.getTime()) ||\n        date.toISOString().slice(0, 10) !== isoDate\n    ) {\n        return null;\n    }\n\n    return isoDate;\n}\n\n// Normalize URL without using the URL constructor\nfunction normalizeUrl(value) {\n    if (typeof value !== 'string') {\n        return null;\n    }\n\n    let raw = value.trim();\n\n    if (\n        !raw ||\n        raw.startsWith('#') ||\n        /[\\s\\\\\\u0000-\\u001F\\u007F]/.test(raw)\n    ) {\n        return null;\n    }\n\n    raw = raw.replace(/&amp;/gi, '&');\n\n    const base = String(\n        article.article_url ?? ''\n    ).trim();\n\n    const originMatch = base.match(\n        /^(https?):\\/\\/([^/?#]+)/i\n    );\n\n    if (!originMatch) {\n        return null;\n    }\n\n    const origin =\n        originMatch[1] + '://' + originMatch[2];\n\n    let absoluteUrl;\n\n    // Absolute HTTP or HTTPS URL\n    if (/^https?:\\/\\//i.test(raw)) {\n        absoluteUrl = raw;\n    }\n\n    // Protocol-relative URL\n    else if (raw.startsWith('//')) {\n        absoluteUrl = originMatch[1] + ':' + raw;\n    }\n\n    // Reject unsupported protocols\n    else if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) {\n        return null;\n    }\n\n    // Root-relative URL\n    else if (raw.startsWith('/')) {\n        absoluteUrl = origin + raw;\n    }\n\n    // Query-only URL\n    else if (raw.startsWith('?')) {\n        absoluteUrl = base.split(/[?#]/)[0] + raw;\n    }\n\n    // Relative URL\n    else {\n        const cleanBase = base.split(/[?#]/)[0];\n\n        const directory = cleanBase.slice(\n            0,\n            cleanBase.lastIndexOf('/') + 1\n        );\n\n        absoluteUrl = directory + raw;\n    }\n\n    // Remove fragment\n    absoluteUrl = absoluteUrl.split('#')[0];\n\n    const match = absoluteUrl.match(\n        /^(https?):\\/\\/([^/?#]+)([^?#]*)(\\?[^#]*)?$/i\n    );\n\n    if (!match) {\n        return null;\n    }\n\n    const [, protocol, host, path, query] = match;\n\n    // Reject embedded credentials\n    if (\n        host.includes('@') ||\n        !/^[a-z0-9.-]+(?::\\d+)?$/i.test(host)\n    ) {\n        return null;\n    }\n\n    // Normalize relative path segments\n    const segments = [];\n\n    for (const segment of path.split('/')) {\n        if (segment === '.') {\n            continue;\n        }\n\n        if (segment === '..') {\n            if (segments.length > 1) {\n                segments.pop();\n            }\n            continue;\n        }\n\n        segments.push(segment);\n    }\n\n    const normalizedPath =\n        segments.join('/') || '/';\n\n    return (\n        protocol.toLowerCase() +\n        '://' +\n        host.toLowerCase() +\n        normalizedPath +\n        (query || '')\n    );\n}\n\n// Normalize and deduplicate HTTP(S) links\nfunction normalizeLinks(values) {\n    const input = Array.isArray(values)\n        ? values\n        : [values];\n\n    const links = new Set();\n\n    for (const value of input) {\n        const normalized = normalizeUrl(value);\n\n        if (normalized) {\n            links.add(normalized);\n        }\n    }\n\n    return [...links];\n}\n\n// Normalize title and content\nconst title = normalizeTitle(extracted.title);\n\nconst contentText = normalizeText(\n    extracted.content_text\n);\n\nif (!title) {\n    throw new Error(\n        'Article title is empty after normalization'\n    );\n}\n\nif (!contentText) {\n    throw new Error(\n        'Article content is empty after normalization'\n    );\n}\n\n// Preserve original article HTML\nconst contentHtml = String(\n    extracted.content_html ?? ''\n).trim();\n\n// Normalize attachment links\nconst attachmentLinks = normalizeLinks(\n    extracted.attachment_links\n);\n\n// Normalize inline links\nconst inlineLinks = normalizeLinks(\n    extracted.inline_links\n);\n\n// Preserve HTML table structure\nconst tablesHtml = Array.isArray(\n    extracted.tables_html\n)\n    ? extracted.tables_html\n        .map(value => String(value ?? '').trim())\n        .filter(Boolean)\n    : [];\n\n// Return normalized knowledge document\nreturn {\n    json: {\n        source_id: article.source_id,\n        source_name: article.source_name,\n        category: article.category,\n\n        external_id: article.external_id,\n        source_url: article.article_url,\n\n        document_type: 'html',\n\n        title: title,\n\n        content_text: contentText,\n        content_html: contentHtml,\n\n        published_raw: normalizeText(\n            extracted.published_raw\n        ),\n\n        published_date: normalizeDate(\n            extracted.published_raw\n        ),\n\n        attachment_links: attachmentLinks,\n        inline_links: inlineLinks,\n        tables_html: tablesHtml,\n\n        content_length: contentText.length,\n        attachment_count: attachmentLinks.length,\n        inline_link_count: inlineLinks.length,\n        table_count: tablesHtml.length,\n\n        language: 'vi',\n\n        collection_mode: 'pilot',\n        verification_status: 'pending',\n\n        fetched_at: new Date().toISOString()\n    }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        96
+      ],
+      "id": "a12ba2db-f7bc-49fd-b0d8-6e5aacb2ca3c",
+      "name": "Normalize Document"
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2016,
+        96
+      ],
+      "id": "43f39401-4007-424b-88de-37c9e12d17ea",
+      "name": "Respect VKU Rate Limit",
+      "webhookId": "e6354ca3-b712-4bfe-a6d2-65f807015e9d"
+    },
+    {
+      "parameters": {
+        "jsCode": "const documents = $input.all().map(item => item.json);\n\nconst expectedIds = ['1402', '1403', '1387'];\n\nconst seenIds = new Set();\n\nconst results = documents.map(doc => {\n    const id = String(doc.external_id ?? '');\n    const errors = [];\n\n    if (!expectedIds.includes(id)) {\n        errors.push('Unexpected article ID');\n    }\n\n    if (seenIds.has(id)) {\n        errors.push('Duplicate article ID');\n    }\n\n    seenIds.add(id);\n\n    if (!String(doc.title ?? '').trim()) {\n        errors.push('Missing title');\n    }\n\n    if (String(doc.content_text ?? '').trim().length < 100) {\n        errors.push('Content too short');\n    }\n\n    if (!doc.published_date) {\n        errors.push('Missing publication date');\n    }\n\n    if (\n        !String(doc.source_url ?? '').startsWith(\n            'https://daotao.vku.udn.vn/thong-bao-ctsv/'\n        )\n    ) {\n        errors.push('Invalid source URL');\n    }\n\n    if (doc.verification_status !== 'pending') {\n        errors.push('Invalid verification status');\n    }\n\n    return {\n        external_id: id,\n        title: doc.title,\n        published_date: doc.published_date,\n        source_url: doc.source_url,\n        content_length: doc.content_length,\n        attachment_count: doc.attachment_count,\n        inline_link_count: doc.inline_link_count,\n        table_count: doc.table_count,\n        status: errors.length === 0 ? 'PASS' : 'FAIL',\n        errors\n    };\n});\n\nconst missingIds = expectedIds.filter(\n    id => !seenIds.has(id)\n);\n\nconst passed = results.filter(\n    item => item.status === 'PASS'\n).length;\n\nconst failed = results.length - passed;\n\nreturn [\n    {\n        json: {\n            workflow: 'VKU Official Data Collector',\n            collection_mode: 'pilot',\n            expected_documents: expectedIds.length,\n            total_documents: documents.length,\n            passed_documents: passed,\n            failed_documents: failed,\n            missing_ids: missingIds,\n\n            validation_status:\n                documents.length === expectedIds.length &&\n                failed === 0 &&\n                missingIds.length === 0\n                    ? 'PASS'\n                    : 'FAIL',\n\n            documents: results,\n\n            validated_at: new Date().toISOString()\n        }\n    }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        -96
+      ],
+      "id": "8265c657-69a3-4613-a8da-9cde5454a135",
+      "name": "Validate Collected Documents"
     }
   ],
   "pinData": {},
@@ -257,7 +298,13 @@
     },
     "Process VKU Articles": {
       "main": [
-        [],
+        [
+          {
+            "node": "Validate Collected Documents",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Fetch Article HTML",
@@ -277,6 +324,39 @@
           }
         ]
       ]
+    },
+    "Extract Article Content": {
+      "main": [
+        [
+          {
+            "node": "Normalize Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Document": {
+      "main": [
+        [
+          {
+            "node": "Respect VKU Rate Limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respect VKU Rate Limit": {
+      "main": [
+        [
+          {
+            "node": "Process VKU Articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
@@ -284,7 +364,7 @@
     "executionOrder": "v1",
     "binaryMode": "separate"
   },
-  "versionId": "f5024eae-d009-46db-afc5-18c2123d9dab",
+  "versionId": "4df6c964-90ac-496f-aa3c-29be258d133e",
   "meta": {
     "templateCredsSetupCompleted": true,
     "instanceId": "6aee891d9e6967f9d73c4d6bc6f33f4996933877a65289c00a14b8ec1fc75693"
