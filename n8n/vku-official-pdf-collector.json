@@ -6,7 +6,7 @@
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
       "position": [
-        -64,
+        -256,
         0
       ],
       "id": "c6c91c73-c12f-4808-8e95-75459b402adf",
@@ -32,7 +32,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
-        80,
+        -96,
         0
       ],
       "id": "350c34c4-709e-452d-b086-596f46bca815",
@@ -46,7 +46,7 @@
       "type": "n8n-nodes-base.extractFromFile",
       "typeVersion": 1.2,
       "position": [
-        224,
+        64,
         0
       ],
       "id": "200d05b4-c3ee-4763-b235-b3b37c6dde5b",
@@ -79,8 +79,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
-        816,
-        -96
+        720,
+        -80
       ],
       "id": "e076ddd4-5ee0-4b44-8fc0-27127902f3a1",
       "name": "OCR Scanned PDF"
@@ -92,7 +92,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        368,
+        224,
         0
       ],
       "id": "f607e909-b110-4b47-9dcf-acff0bdefaaf",
@@ -126,7 +126,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        512,
+        384,
         0
       ],
       "id": "bd243b7a-472f-4366-a344-0889aab103b9",
@@ -139,8 +139,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        688,
-        -96
+        560,
+        -80
       ],
       "id": "6654dcb2-3ce8-4f2e-96da-2ef9c2bb78db",
       "name": "Restore PDF Binary"
@@ -152,8 +152,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        944,
-        -96
+        896,
+        -80
       ],
       "id": "cfe2bfbe-ed44-4e36-9789-94e1f01ca8d2",
       "name": "Normalize PDF Document"
@@ -165,8 +165,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        816,
-        96
+        720,
+        112
       ],
       "id": "64c6960f-de67-4a2b-9938-3f7367fff617",
       "name": "Normalize Text-Based PDF"
@@ -178,11 +178,66 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1104,
+        1088,
         -16
       ],
       "id": "642acc4e-f4ce-4108-956a-f8cb81f9b7c2",
       "name": "Unify PDF Document"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst downloadedItems = $('Download PDF').all();\n\n// Validate single-document processing\nif (items.length !== 1) {\n  throw new Error(\n    'Expected exactly one unified PDF document'\n  );\n}\n\nif (downloadedItems.length !== 1) {\n  throw new Error(\n    'Expected exactly one original PDF file'\n  );\n}\n\n// Restore original binary file\nconst originalBinary = downloadedItems[0].binary;\n\nif (!originalBinary || !originalBinary.data) {\n  throw new Error(\n    'Original PDF binary data was not found'\n  );\n}\n\nreturn items.map((item) => {\n  const data = item.json || {};\n\n  return {\n    json: {\n      ...data,\n\n      original_binary_restored: true,\n\n      original_file_name:\n        originalBinary.data.fileName || null,\n\n      original_mime_type:\n        originalBinary.data.mimeType || null,\n\n      original_file_size:\n        originalBinary.data.fileSize || null\n    },\n\n    binary: {\n      data: originalBinary.data\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        -16
+      ],
+      "id": "babaa6d3-7f3d-41f6-a774-95f28c06db1b",
+      "name": "Restore Original PDF Binary"
+    },
+    {
+      "parameters": {
+        "binaryData": true,
+        "dataPropertyName": "computed_file_hash"
+      },
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        1424,
+        -16
+      ],
+      "id": "94b32049-341c-4c50-9c19-a4bfe0b4d475",
+      "name": "Generate PDF File Hash"
+    },
+    {
+      "parameters": {
+        "type": "=SHA256",
+        "value": "={{ $json.content_text }}",
+        "dataPropertyName": "computed_content_hash"
+      },
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        1616,
+        -16
+      ],
+      "id": "c8bda9fd-7b99-42c9-a963-21b5fbca0fe7",
+      "name": "Generate Content Hash"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\n// SHA-256 must contain exactly 64 hexadecimal characters\nconst SHA256_PATTERN = /^[a-f0-9]{64}$/i;\n\nfunction isValidSHA256(value) {\n  return typeof value === 'string' &&\n    SHA256_PATTERN.test(value);\n}\n\n// Current workflow processes one PDF per execution\nif (items.length !== 1) {\n  throw new Error(\n    'Expected exactly one PDF document for hash validation'\n  );\n}\n\nreturn items.map((item) => {\n  const data = item.json || {};\n\n  const extractionMethod = data.extraction_method;\n\n  if (!['tesseract_ocr', 'pdf_text'].includes(extractionMethod)) {\n    throw new Error('Unsupported PDF extraction method');\n  }\n\n  // Validate independently computed hashes\n  if (!isValidSHA256(data.computed_file_hash)) {\n    throw new Error('Invalid computed PDF file SHA-256 hash');\n  }\n\n  if (!isValidSHA256(data.computed_content_hash)) {\n    throw new Error('Invalid computed content SHA-256 hash');\n  }\n\n  const computedFileHash =\n    data.computed_file_hash.toLowerCase();\n\n  const computedContentHash =\n    data.computed_content_hash.toLowerCase();\n\n  // Preserve hashes supplied before this validation step\n  const originalFileHash = data.file_hash ?? null;\n  const originalContentHash = data.content_hash ?? null;\n\n  const isOCR = extractionMethod === 'tesseract_ocr';\n\n  // OCR Service must provide both original hashes\n  if (isOCR) {\n    if (!isValidSHA256(originalFileHash)) {\n      throw new Error('Missing or invalid OCR file hash');\n    }\n\n    if (!isValidSHA256(originalContentHash)) {\n      throw new Error('Missing or invalid OCR content hash');\n    }\n  }\n\n  // Validate existing hashes when available\n  if (\n    originalFileHash !== null &&\n    !isValidSHA256(originalFileHash)\n  ) {\n    throw new Error('Invalid original file hash');\n  }\n\n  if (\n    originalContentHash !== null &&\n    !isValidSHA256(originalContentHash)\n  ) {\n    throw new Error('Invalid original content hash');\n  }\n\n  // Compare original and independently computed hashes\n  const fileHashMatch =\n    originalFileHash === null\n      ? null\n      : originalFileHash.toLowerCase() === computedFileHash;\n\n  const contentHashMatch =\n    originalContentHash === null\n      ? null\n      : originalContentHash.toLowerCase() === computedContentHash;\n\n  // Stop processing if original PDF hashes do not match\n  if (fileHashMatch === false) {\n    throw new Error('PDF file hash mismatch');\n  }\n\n  // Stop processing unexpected content hash mismatches\n  if (contentHashMatch === false) {\n    throw new Error(\n      'PDF content hash mismatch: normalization review required'\n    );\n  }\n\n  return {\n    ...item,\n\n    json: {\n      ...data,\n\n      // Preserve original hashes for traceability\n      original_file_hash: originalFileHash,\n      original_content_hash: originalContentHash,\n\n      // Canonical hashes for database storage\n      file_hash: computedFileHash,\n      content_hash: computedContentHash,\n\n      file_hash_match: fileHashMatch,\n      content_hash_match: contentHashMatch,\n\n      hash_algorithm: 'SHA-256',\n\n      file_hash_valid: true,\n      content_hash_valid: true,\n\n      hash_validation_status: 'passed',\n      hash_validation_passed: true,\n\n      hash_validated_at: new Date().toISOString(),\n\n      // Keep document pending manual review\n      verification_status: 'pending',\n      quality_status: 'needs_review',\n      document_status: 'unknown',\n      is_active: false\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        -16
+      ],
+      "id": "0bde0d58-e960-4bad-8631-4cf29b8444bf",
+      "name": "Validate PDF Hashes"
     }
   ],
   "pinData": {},
@@ -292,6 +347,50 @@
           }
         ]
       ]
+    },
+    "Unify PDF Document": {
+      "main": [
+        [
+          {
+            "node": "Restore Original PDF Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Original PDF Binary": {
+      "main": [
+        [
+          {
+            "node": "Generate PDF File Hash",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate PDF File Hash": {
+      "main": [
+        [
+          {
+            "node": "Generate Content Hash",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Content Hash": {
+      "main": [
+        [
+          {
+            "node": "Validate PDF Hashes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
@@ -299,7 +398,7 @@
     "executionOrder": "v1",
     "binaryMode": "separate"
   },
-  "versionId": "6a302d01-ff39-42a4-bff9-8b84b92d710c",
+  "versionId": "5a16d56c-54cf-4bb5-9403-50dfc59e06f6",
   "meta": {
     "instanceId": "6aee891d9e6967f9d73c4d6bc6f33f4996933877a65289c00a14b8ec1fc75693"
   },
