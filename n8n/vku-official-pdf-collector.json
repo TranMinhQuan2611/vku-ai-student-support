@@ -6,7 +6,7 @@
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
       "position": [
-        -176,
+        -64,
         0
       ],
       "id": "c6c91c73-c12f-4808-8e95-75459b402adf",
@@ -32,7 +32,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
-        32,
+        80,
         0
       ],
       "id": "350c34c4-709e-452d-b086-596f46bca815",
@@ -46,7 +46,7 @@
       "type": "n8n-nodes-base.extractFromFile",
       "typeVersion": 1.2,
       "position": [
-        256,
+        224,
         0
       ],
       "id": "200d05b4-c3ee-4763-b235-b3b37c6dde5b",
@@ -79,8 +79,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
-        1008,
-        -144
+        816,
+        -96
       ],
       "id": "e076ddd4-5ee0-4b44-8fc0-27127902f3a1",
       "name": "OCR Scanned PDF"
@@ -92,7 +92,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        432,
+        368,
         0
       ],
       "id": "f607e909-b110-4b47-9dcf-acff0bdefaaf",
@@ -126,7 +126,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        608,
+        512,
         0
       ],
       "id": "bd243b7a-472f-4366-a344-0889aab103b9",
@@ -139,8 +139,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        800,
-        -144
+        688,
+        -96
       ],
       "id": "6654dcb2-3ce8-4f2e-96da-2ef9c2bb78db",
       "name": "Restore PDF Binary"
@@ -152,8 +152,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1232,
-        -144
+        944,
+        -96
       ],
       "id": "cfe2bfbe-ed44-4e36-9789-94e1f01ca8d2",
       "name": "Normalize PDF Document"
@@ -165,11 +165,24 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        832,
+        816,
         96
       ],
       "id": "64c6960f-de67-4a2b-9938-3f7367fff617",
       "name": "Normalize Text-Based PDF"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst downloadUrl = String(\n  $('Download PDF').params.url || ''\n).trim();\n\n// Metadata for the two official VKU pilot documents\nconst knownDocuments = {\n  'https://daotao.vku.udn.vn/uploads/2023/07/21/1689930617_Quy%20ch%E1%BA%BF%20%C4%91%C3%A0o%20t%E1%BA%A1o%20VKU.pdf': {\n    title: 'Quy chế đào tạo VKU',\n    category: 'Quy chế đào tạo'\n  },\n\n  'https://daotao.vku.udn.vn/uploads/CTDT/TTNT/2025/CTDT_TTNT_KS25.pdf': {\n    title: 'Bản mô tả chương trình đào tạo đại học ngành Trí tuệ nhân tạo',\n    category: 'Chương trình đào tạo'\n  }\n};\n\nif (items.length !== 1) {\n  throw new Error(\n    'Expected exactly one PDF document'\n  );\n}\n\nreturn items.map((item) => {\n  const data = item.json || {};\n\n  const sourceUrl = String(\n    data.source_url || ''\n  ).trim();\n\n  // Validate the document origin\n  if (!sourceUrl.startsWith(\n    'https://daotao.vku.udn.vn/'\n  )) {\n    throw new Error('Invalid VKU source URL');\n  }\n\n  // Prevent incorrect document identification\n  if (sourceUrl !== downloadUrl) {\n    throw new Error('PDF source URL mismatch');\n  }\n\n  const documentInfo = knownDocuments[sourceUrl];\n\n  if (!documentInfo) {\n    throw new Error('PDF source metadata is not registered');\n  }\n\n  const contentText = String(\n    data.content_text || ''\n  );\n\n  if (contentText.trim().length < 100) {\n    throw new Error('PDF content is insufficient');\n  }\n\n  const extractionMethod = String(\n    data.extraction_method || ''\n  );\n\n  const supportedMethods = [\n    'tesseract_ocr',\n    'pdf_text'\n  ];\n\n  if (!supportedMethods.includes(extractionMethod)) {\n    throw new Error(\n      'Unsupported extraction method'\n    );\n  }\n\n  const pages = Array.isArray(data.pages)\n    ? data.pages\n    : [];\n\n  const rawPageCount = Number(\n    data.page_count || 0\n  );\n\n  const pageCount =\n    Number.isInteger(rawPageCount) &&\n    rawPageCount > 0\n      ? rawPageCount\n      : null;\n\n  if (extractionMethod === 'tesseract_ocr') {\n    if (!pageCount || pages.length !== pageCount) {\n      throw new Error('OCR page count mismatch');\n    }\n  }\n\n  return {\n    json: {\n      ...data,\n\n      source_id: null,\n      source_url: sourceUrl,\n      source_name: 'VKU - Phòng Đào tạo',\n\n      title: documentInfo.title,\n      category: documentInfo.category,\n      document_type: 'pdf',\n\n      content_text: contentText,\n      content_length: contentText.length,\n\n      pages: pages,\n      page_count: pageCount,\n\n      page_mapping_available: pages.length > 0,\n\n      extraction_method: extractionMethod,\n      language: data.language || 'vi',\n\n      file_hash: data.file_hash || null,\n      content_hash: data.content_hash || null,\n\n      verification_status: 'pending',\n      quality_status: 'needs_review',\n      document_status: 'unknown',\n      is_active: false,\n\n      collected_at:\n        data.collected_at || new Date().toISOString()\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        -16
+      ],
+      "id": "642acc4e-f4ce-4108-956a-f8cb81f9b7c2",
+      "name": "Unify PDF Document"
     }
   ],
   "pinData": {},
@@ -257,6 +270,28 @@
           }
         ]
       ]
+    },
+    "Normalize PDF Document": {
+      "main": [
+        [
+          {
+            "node": "Unify PDF Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Text-Based PDF": {
+      "main": [
+        [
+          {
+            "node": "Unify PDF Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
@@ -264,7 +299,7 @@
     "executionOrder": "v1",
     "binaryMode": "separate"
   },
-  "versionId": "18c2a046-0314-49b0-a04c-be85c163eeee",
+  "versionId": "6a302d01-ff39-42a4-bff9-8b84b92d710c",
   "meta": {
     "instanceId": "6aee891d9e6967f9d73c4d6bc6f33f4996933877a65289c00a14b8ec1fc75693"
   },
