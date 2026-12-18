@@ -238,6 +238,66 @@
       ],
       "id": "0bde0d58-e960-4bad-8631-4cf29b8444bf",
       "name": "Validate PDF Hashes"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n    ks.id::text AS resolved_source_id,\n    ks.name AS resolved_source_name,\n    ks.source_url AS resolved_source_url,\n    ks.category AS resolved_category,\n    ks.source_type AS resolved_source_type,\n    ks.is_active AS source_is_active,\n    ks.sync_enabled AS source_sync_enabled,\n    (ks.id IS NOT NULL) AS source_resolved\nFROM (\n    SELECT $1::text AS requested_url\n) AS requested\nLEFT JOIN public.knowledge_sources AS ks\n    ON ks.source_url = requested.requested_url\n    AND ks.source_type = 'pdf';",
+        "options": {
+          "queryReplacement": "={{ [$json.source_url] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1968,
+        -16
+      ],
+      "id": "bb679060-e4fd-448e-bc93-7a4ebf6fac3d",
+      "name": "Resolve Knowledge Source"
+    },
+    {
+      "parameters": {
+        "jsCode": "const sources = $input.all();\nconst documents = $('Validate PDF Hashes').all();\n\nif (sources.length !== 1 || documents.length !== 1) {\n  throw new Error('Expected exactly one PDF document and source');\n}\n\nconst source = sources[0].json;\nconst document = documents[0].json;\n\n// Validate registered source\nif (source.source_resolved !== true) {\n  throw new Error('PDF source is not registered');\n}\n\nconst sourceId = String(source.resolved_source_id || '');\n\nif (!/^[1-9]\\d*$/.test(sourceId)) {\n  throw new Error('Invalid knowledge source ID');\n}\n\nif (source.resolved_source_url !== document.source_url) {\n  throw new Error('Knowledge source URL mismatch');\n}\n\nif (source.resolved_source_type !== 'pdf') {\n  throw new Error('Invalid knowledge source type');\n}\n\n// Validate document metadata\nif (document.document_type !== 'pdf') {\n  throw new Error('Invalid document type');\n}\n\nif (!String(document.title || '').trim()) {\n  throw new Error('Document title is required');\n}\n\nif (\n  document.category !== source.resolved_category\n) {\n  throw new Error('Document category mismatch');\n}\n\n// Validate content\nconst text = document.content_text;\n\nif (typeof text !== 'string' || text.trim().length < 100) {\n  throw new Error('Document content is insufficient');\n}\n\nif (document.content_length !== text.length) {\n  throw new Error('Document content length mismatch');\n}\n\n// Validate SHA-256 hashes\nconst sha256Pattern = /^[a-f0-9]{64}$/i;\n\nif (\n  document.hash_validation_passed !== true ||\n  !sha256Pattern.test(document.file_hash || '') ||\n  !sha256Pattern.test(document.content_hash || '')\n) {\n  throw new Error('PDF hash validation failed');\n}\n\n// Validate page information\nconst pages = document.pages;\n\nif (!Array.isArray(pages)) {\n  throw new Error('Invalid PDF pages');\n}\n\nif (\n  document.extraction_method === 'tesseract_ocr' &&\n  (\n    !Number.isInteger(document.page_count) ||\n    document.page_count < 1 ||\n    pages.length !== document.page_count ||\n    document.page_mapping_available !== true\n  )\n) {\n  throw new Error('OCR page validation failed');\n}\n\nif (\n  !['tesseract_ocr', 'pdf_text']\n    .includes(document.extraction_method)\n) {\n  throw new Error('Unsupported extraction method');\n}\n\nreturn [{\n  json: {\n    ...document,\n\n    source_id: sourceId,\n    registered_source_name: source.resolved_source_name,\n    source_resolved: true,\n    source_is_active: source.source_is_active,\n    source_sync_enabled: source.source_sync_enabled,\n\n    verification_status: 'pending',\n    quality_status: 'needs_review',\n    document_status: 'unknown',\n    is_active: false,\n\n    document_validation_status: 'passed',\n    document_validation_passed: true,\n    document_validated_at: new Date().toISOString()\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2144,
+        -16
+      ],
+      "id": "88dc4a84-e895-42b0-b658-b2ebdca6e921",
+      "name": "Validate PDF Document"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nif (items.length !== 1) {\n  throw new Error('Expected one PDF document');\n}\n\nconst d = items[0].json;\n\nif (d.document_validation_passed !== true) {\n  throw new Error('Document validation failed');\n}\n\nconst chunks = [];\nconst CHUNK_SIZE = 1200;\nconst OVERLAP = 150;\n\nfunction addChunks(text, pageNumber, sectionTitle) {\n  const chars = Array.from(String(text || '').trim());\n  let start = 0;\n\n  while (start < chars.length) {\n    let end = Math.min(start + CHUNK_SIZE, chars.length);\n\n    if (end < chars.length) {\n      let boundary = end;\n\n      while (\n        boundary > start + CHUNK_SIZE * 0.7 &&\n        !/\\s/.test(chars[boundary - 1])\n      ) {\n        boundary--;\n      }\n\n      if (/\\s/.test(chars[boundary - 1])) {\n        end = boundary;\n      }\n    }\n\n    const content = chars.slice(start, end).join('').trim();\n\n    if (content) {\n      chunks.push({\n        chunk_index: chunks.length,\n        section_title: sectionTitle,\n        content,\n        metadata: {\n          source_url: d.source_url,\n          page_number: pageNumber,\n          extraction_method: d.extraction_method,\n          content_hash: d.content_hash\n        }\n      });\n    }\n\n    if (end >= chars.length) break;\n\n    start = Math.max(start + 1, end - OVERLAP);\n  }\n}\n\nfunction splitSections(text, pageNumber) {\n  const value = String(text || '');\n\n  const headings = [...value.matchAll(\n    /(?:^|\\n)[ \\t]*((?:Điều|Chương|Mục|Phần)[ \\t]+(?:\\d+|[IVXLCDM]+)\\b[^\\n]*)/giu\n  )];\n\n  let start = 0;\n  let section = null;\n\n  for (const heading of headings) {\n    addChunks(\n      value.slice(start, heading.index),\n      pageNumber,\n      section\n    );\n\n    start = heading.index;\n    section = heading[1].trim().slice(0, 160);\n  }\n\n  addChunks(value.slice(start), pageNumber, section);\n}\n\nif (d.page_mapping_available === true) {\n  for (const page of d.pages) {\n    if (page.status !== 'success') {\n      throw new Error('Incomplete OCR page');\n    }\n\n    splitSections(page.text, page.page_number);\n  }\n} else {\n  splitSections(d.content_text, null);\n}\n\nif (!chunks.length) {\n  throw new Error('No knowledge chunks generated');\n}\n\nreturn [{\n  json: {\n    document: {\n      source_id: d.source_id,\n      title: d.title,\n      source_url: d.source_url,\n      category: d.category,\n      issuing_department: d.source_name,\n      document_type: 'pdf',\n\n      content: d.content_text,\n      content_hash: d.content_hash,\n      fetched_at: d.collected_at,\n\n      structured_content: {\n        pages: d.pages,\n        page_count: d.page_count,\n        page_mapping_available: d.page_mapping_available\n      },\n\n      metadata: {\n        file_hash: d.file_hash,\n        extraction_method: d.extraction_method,\n        language: d.language,\n        content_length: d.content_length,\n        quality_status: 'needs_review',\n        hash_validation_status: d.hash_validation_status,\n        chunk_strategy: 'page-section-1200-150-v1',\n        chunk_count: chunks.length\n      }\n    },\n\n    chunks\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2320,
+        -16
+      ],
+      "id": "f659cb2d-b377-4623-9b6b-6b3b085af24c",
+      "name": "Prepare PDF Storage"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT public.ingest_vku_pdf_document($1::jsonb) AS result;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        2496,
+        -16
+      ],
+      "id": "00e346d6-e824-4825-95aa-edb4b377de19",
+      "name": "Save PDF Knowledge"
     }
   ],
   "pinData": {},
@@ -391,6 +451,50 @@
           }
         ]
       ]
+    },
+    "Validate PDF Hashes": {
+      "main": [
+        [
+          {
+            "node": "Resolve Knowledge Source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Knowledge Source": {
+      "main": [
+        [
+          {
+            "node": "Validate PDF Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate PDF Document": {
+      "main": [
+        [
+          {
+            "node": "Prepare PDF Storage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare PDF Storage": {
+      "main": [
+        [
+          {
+            "node": "Save PDF Knowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
@@ -398,8 +502,9 @@
     "executionOrder": "v1",
     "binaryMode": "separate"
   },
-  "versionId": "5a16d56c-54cf-4bb5-9403-50dfc59e06f6",
+  "versionId": "3346ce38-d94b-4cf9-adb7-7aa7e1f8abd0",
   "meta": {
+    "templateCredsSetupCompleted": true,
     "instanceId": "6aee891d9e6967f9d73c4d6bc6f33f4996933877a65289c00a14b8ec1fc75693"
   },
   "nodeGroups": [],
