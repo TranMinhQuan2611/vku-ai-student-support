@@ -25,3 +25,14 @@
 .vku-source-detail a:focus-visible { outline: 2px solid #245bb4; outline-offset: 2px; }
 .vku-source-meta, .vku-sources p { font-size: 11px; color: #526579; line-height: 1.4; }
 .vku-sources p { margin: 9px 0 0; }
+
+.vku-general-source {
+  margin: 8px 0 0;
+  padding: 7px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #526579;
+  font-size: 12px;
+  line-height: 1.5;
+}

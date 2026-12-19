@@ -849,17 +849,78 @@ function vkuAnswerText(answer, sources) {
   return i >= 0 ? text.slice(0, i).trim() : text;
 }
 
-async function vkuResolveRagAnswer(raw) {
+// VKU AI MULTIMODE (5.12)
+function vkuNormalizeQuestion(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().trim();
+}
+
+function vkuSocialQuestion(question) {
+  return /^(hi|hello|hey|xin chao( ban| ai| tro ly)?|chao( ban| ai| ad| tro ly)?|cam on( ban| nhieu| ai)?|thanks|thank you|ok|okay|tam biet|bye)[\s!.?]*$/.test(vkuNormalizeQuestion(question));
+}
+
+function vkuIsFollowup(question) {
+  return /^(con\b|vay\b|the thi\b|the con\b|neu vay\b|khi nao\b|bao nhieu\b|o dau\b|luc nao\b|giai thich (ro hon|them|chi tiet|cai do|phan do|lai)\b|noi ro\b|noi them\b|chi tiet\b|vi du\b|cho (toi |minh )?vi du\b|tai sao[?!.]*$|nhu the nao[?!.]*$|lam sao[?!.]*$|cai do\b|phan do\b|buoc tiep\b|(?:khoa|ky|hoc ky|mon|lop|nam hoc|dot|hk)\s+[a-z0-9])/.test(vkuNormalizeQuestion(question));
+}
+
+function vkuOfficialQuestion(question) {
+  return /\bvku\b|viet\s*[-–]?\s*han|truong (minh|toi|em|ta)|\bhoc phi\b|\blich thi\b|\blich hoc\b|\bdang ky (tin chi|hoc phan|khoi luong hoc tap)\b|\bhoc bong\b|\bquy che dao tao\b|\btot nghiep\b|\bdiem ren luyen\b|\bky tuc xa\b|\bbao hiem (y te|than the)\b|\bcong tac sinh vien\b|\bphong (dao tao|tai vu|khao thi)\b/.test(vkuNormalizeQuestion(question));
+}
+
+function vkuOfficialHint(question, conversation) {
+  if (vkuOfficialQuestion(question)) return true;
+  if (!vkuIsFollowup(question) || vkuSocialQuestion(question) || !conversation.length) return false;
+  const anchor = [...conversation].reverse().find(t =>
+    !vkuSocialQuestion(t.question) && !vkuIsFollowup(t.question)) || conversation[conversation.length - 1];
+  return vkuOfficialQuestion(anchor.question) || anchor.status === 'cited';
+}
+
+// Accept only IDs, read prior turns belonging to the authenticated student.
+async function vkuLoadConversation(studentId, rawIds) {
+  if (!Array.isArray(rawIds)) return [];
+  const ids = [...new Set(rawIds.slice(-4).map(String))]
+    .filter(id => /^[1-9][0-9]{0,9}$/.test(id) && Number(id) <= 2147483647)
+    .map(Number);
+  if (!ids.length) return [];
+  const result = await pool.query(`
+    SELECT question, answer, sources, grounding_status
+    FROM public.chat_history
+    WHERE student_id = $1 AND id = ANY($2::integer[])
+    ORDER BY array_position($2::integer[], id)
+  `, [studentId, ids]);
+  return result.rows.map(row => ({
+    question: String(row.question || '').slice(0, 1000),
+    answer: vkuAnswerText(row.answer, row.sources).slice(0, 1800),
+    status: row.grounding_status
+  }));
+}
+
+async function vkuResolveRagAnswer(raw, question = raw.question, conversation = []) {
   // Do not send unused context provenance to the student.
   const { context_sources, ...base } = raw;
   const insufficient = () => ({
     ...base, success: true, answer: VKU_RAG_FALLBACK,
     answer_text: VKU_RAG_FALLBACK, sources: [], verified: false,
     matched: false, faq_id: null, category: null, score: 0,
-    ai_generated: false, grounding_status: 'insufficient'
+    ai_generated: false, grounding_status: 'insufficient', response_type: 'insufficient'
   });
 
   const incoming = raw.sources;
+  // Non-factual dialogue or clearly labeled general-model knowledge.
+  const mode = raw.response_type;
+  if (['conversation', 'clarification', 'general'].includes(mode)) {
+    const body = typeof raw.answer === 'string' ? raw.answer.trim() : '';
+    if (!Array.isArray(incoming) || incoming.length !== 0 || !body ||
+        body.length > 12000 || /\[[KF]\d+\]|https?:\/\/|www\./i.test(body)) return insufficient();
+    if (mode === 'general' && vkuOfficialHint(question, conversation)) return insufficient();
+    if (mode === 'conversation' && (!vkuSocialQuestion(question) || body.length > 500)) return insufficient();
+    if (mode === 'clarification' && (body.length > 500 || !body.includes('?'))) return insufficient();
+    return {
+      ...base, success: true, answer: body, answer_text: body,
+      sources: [], verified: false, matched: false, faq_id: null,
+      category: null, score: 0, grounding_status: mode
+    };
+  }
   if (!Array.isArray(incoming) || incoming.length < 1 || incoming.length > 64) {
     return insufficient();
   }
@@ -935,7 +996,7 @@ async function vkuResolveRagAnswer(raw) {
   return {
     ...base, success: true, answer: body + '\n\nNguồn tham khảo:\n' + appendix,
     answer_text: body, sources, verified: true,
-    grounding_status: 'cited'
+    grounding_status: 'cited', response_type: 'rag'
   };
 }
 
@@ -965,6 +1026,9 @@ app.post('/api/ask', requireStudent, async (req, res) => {
       });
     }
 
+    // Only send prior turns selected by the current chat and owned by this student.
+    const conversation = await vkuLoadConversation(studentId, req.body?.history_ids);
+
     const webhookUrl =
       process.env.N8N_WEBHOOK_URL ||
       'http://localhost:5678/webhook/student-ai-gemini';
@@ -972,7 +1036,8 @@ app.post('/api/ask', requireStudent, async (req, res) => {
     const response = await axios.post(
       webhookUrl,
       {
-        question: cleanQuestion
+        question: cleanQuestion,
+        conversation
       },
       {
         timeout: 75000,
@@ -998,7 +1063,7 @@ app.post('/api/ask', requireStudent, async (req, res) => {
       });
     }
 
-    const aiResult = await vkuResolveRagAnswer(rawAiResult);
+    const aiResult = await vkuResolveRagAnswer(rawAiResult, cleanQuestion, conversation);
 
     try {
       // Lưu lịch sử theo tài khoản sinh viên

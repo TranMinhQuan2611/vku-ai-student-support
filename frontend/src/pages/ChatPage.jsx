@@ -124,6 +124,9 @@ function ChatPage() {
 
         body: JSON.stringify({
           question: text,
+          history_ids: messages
+            .filter(item => item.role === 'assistant' && item.historyId != null)
+            .slice(-4).map(item => item.historyId),
         }),
       });
 
@@ -152,6 +155,7 @@ function ChatPage() {
           ? data.answer_text : answer,
         verified: data.verified,
         groundingStatus: data.grounding_status || 'legacy',
+        historyId: data.history_id ?? null,
         sources: Array.isArray(data.sources) ? data.sources : [],
         category: data.category || null,
       };
@@ -365,7 +369,14 @@ function ChatPage() {
                   </div>
 
                   {message.role === 'assistant' && (
-                    <SourceReferences sources={message.sources} />
+                    <>
+                      <SourceReferences sources={message.sources} />
+                      {message.groundingStatus === 'general' && (
+                        <p className="vku-general-source">
+                          Nguồn: Kiến thức mô hình Google Gemini · Chưa đối chiếu nguồn bên ngoài.
+                        </p>
+                      )}
+                    </>
                   )}
 
                   {/* Nút đọc câu trả lời */}

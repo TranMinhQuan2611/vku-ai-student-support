@@ -20,11 +20,14 @@ import SourceReferences from '../components/SourceReferences';
 const API_URL = '';
 
 const historyHasAnswer = (item) =>
-  item.grounding_status === 'cited' ||
+  ['cited', 'general'].includes(item.grounding_status) ||
   ((!item.grounding_status || item.grounding_status === 'legacy') && item.matched === true);
 
 const historyAnswerStatus = (item) => {
   if (item.grounding_status === 'cited') return 'Có nguồn tại thời điểm trả lời';
+  if (item.grounding_status === 'general') return 'Kiến thức Gemini · Chưa đối chiếu';
+  if (item.grounding_status === 'conversation') return 'Hội thoại';
+  if (item.grounding_status === 'clarification') return 'Hỏi thêm thông tin';
   if (item.grounding_status === 'insufficient') return 'Chưa đủ nguồn phù hợp';
   return item.matched ? 'Đã khớp FAQ' : 'Hội thoại cũ chưa lưu trích dẫn';
 };
@@ -234,7 +237,7 @@ function HistoryPage() {
               <strong>
                 {history.filter(historyHasAnswer).length}
               </strong>
-              <span>Câu hỏi có nguồn hoặc FAQ khớp</span>
+              <span>Câu hỏi được giải đáp</span>
             </div>
           </div>
 
@@ -393,6 +396,11 @@ function HistoryPage() {
 
                         <p>{item.answer_text || item.answer}</p>
                         <SourceReferences sources={item.sources} historical />
+                        {item.grounding_status === 'general' && (
+                          <p className="vku-general-source">
+                            Nguồn tại thời điểm trả lời: Kiến thức Google Gemini · Chưa đối chiếu nguồn bên ngoài.
+                          </p>
+                        )}
 
                         <div className="history-answer-footer">
                           <span
