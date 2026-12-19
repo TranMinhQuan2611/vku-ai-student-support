@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 
 import './ChatPage.css';
+import SourceReferences from '../components/SourceReferences';
 
 const API_URL = '/api/ask';
 const TTS_URL = '/api/tts';
@@ -147,8 +148,11 @@ function ChatPage() {
       const assistantMessage = {
         id: crypto.randomUUID(),
         role: 'assistant',
-        content: answer,
+        content: typeof data.answer_text === 'string' && data.answer_text.trim()
+          ? data.answer_text : answer,
         verified: data.verified,
+        groundingStatus: data.grounding_status || 'legacy',
+        sources: Array.isArray(data.sources) ? data.sources : [],
         category: data.category || null,
       };
 
@@ -198,7 +202,11 @@ function ChatPage() {
       const response = await fetch(TTS_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: message.content }),
+        body: JSON.stringify({
+          text: message.sources?.length
+            ? message.content.replace(/\[[KF]\d+\]/gi, '').trim()
+            : message.content
+        }),
         signal: controller.signal,
       });
 
@@ -356,21 +364,9 @@ function ChatPage() {
                     {message.content}
                   </div>
 
-                  {/* Thông báo FAQ chưa xác minh */}
-                  {message.role === 'assistant' &&
-                    message.verified === false && (
-                      <p
-                        style={{
-                          fontSize: '12px',
-                          color: '#9a6700',
-                          marginTop: '8px',
-                          lineHeight: '1.5',
-                        }}
-                      >
-                        ⚠️ Thông tin tham khảo,
-                        chưa được xác minh từ nguồn chính thức.
-                      </p>
-                    )}
+                  {message.role === 'assistant' && (
+                    <SourceReferences sources={message.sources} />
+                  )}
 
                   {/* Nút đọc câu trả lời */}
                   {message.role === 'assistant' &&

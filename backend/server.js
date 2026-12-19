@@ -826,6 +826,119 @@ app.get('/api/health', (req, res) => {
 // VÀ LƯU LỊCH SỬ THEO TÀI KHOẢN SINH VIÊN
 // ==========================================
 
+// VKU SOURCE CITATIONS (5.11)
+// "cited" means the referenced source is verified/current, not that AI text is infallible.
+const VKU_RAG_FALLBACK = 'Hiện tại hệ thống chưa có thông tin được xác minh đủ phù hợp với câu hỏi của bạn. Vui lòng sử dụng chức năng gửi yêu cầu hỗ trợ sinh viên VKU để được hướng dẫn.';
+
+function vkuSafeSourceUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !url.hostname) return null;
+    return url.href;
+  } catch (_) {
+    return null;
+  }
+}
+
+function vkuAnswerText(answer, sources) {
+  const text = typeof answer === 'string' ? answer.trim() : '';
+  if (!Array.isArray(sources) || !sources.length) return text;
+  const marker = '\n\nNguồn tham khảo:\n';
+  const i = text.lastIndexOf(marker);
+  return i >= 0 ? text.slice(0, i).trim() : text;
+}
+
+async function vkuResolveRagAnswer(raw) {
+  // Do not send unused context provenance to the student.
+  const { context_sources, ...base } = raw;
+  const insufficient = () => ({
+    ...base, success: true, answer: VKU_RAG_FALLBACK,
+    answer_text: VKU_RAG_FALLBACK, sources: [], verified: false,
+    matched: false, faq_id: null, category: null, score: 0,
+    ai_generated: false, grounding_status: 'insufficient'
+  });
+
+  const incoming = raw.sources;
+  if (!Array.isArray(incoming) || incoming.length < 1 || incoming.length > 64) {
+    return insufficient();
+  }
+  const body = vkuAnswerText(raw.answer, incoming);
+  const references = [...new Set([...body.matchAll(/\[([KF]\d{1,8})\]/gi)]
+    .map(m => m[1].toUpperCase()))];
+  const candidateMap = new Map();
+  for (const s of incoming) {
+    if (!s || typeof s !== 'object' || typeof s.ref !== 'string') return insufficient();
+    const ref = s.ref.toUpperCase();
+    const id = String(s.id ?? '');
+    if (!/^[1-9][0-9]{0,18}$/.test(id) ||
+        !/^[KF][1-9][0-9]{0,7}$/.test(ref) ||
+        candidateMap.has(ref) ||
+        (ref.startsWith('K') && s.type !== 'knowledge') ||
+        (ref.startsWith('F') && s.type !== 'faq')) return insufficient();
+    candidateMap.set(ref, { ...s, id, ref });
+  }
+  if (!body || !references.length || references.length !== candidateMap.size ||
+      references.some(ref => !candidateMap.has(ref)) ||
+      /https?:\/\/|www\./i.test(body)) return insufficient();
+
+  const knowledgeIds = [...candidateMap.values()].filter(s => s.type === 'knowledge').map(s => s.id);
+  const faqIds = [...candidateMap.values()].filter(s => s.type === 'faq').map(s => s.id);
+  let rows;
+  try {
+    const result = await pool.query(`
+      SELECT 'knowledge'::text AS type, c.id::text AS id,
+             d.id::text AS document_id, d.title, d.category::text,
+             d.source_url, c.metadata->>'page_number' AS page_number,
+             c.section_title
+      FROM public.knowledge_chunks c
+      JOIN public.knowledge_documents d ON d.id = c.document_id
+      JOIN public.knowledge_sources s ON s.id = d.source_id
+      WHERE c.id::text = ANY($1::text[])
+        AND s.is_active = TRUE AND d.is_active = TRUE
+        AND d.verification_status = 'verified' AND d.document_status = 'current'
+        AND (d.effective_from IS NULL OR d.effective_from <= timezone('Asia/Ho_Chi_Minh', CURRENT_TIMESTAMP)::date)
+        AND (d.effective_until IS NULL OR d.effective_until >= timezone('Asia/Ho_Chi_Minh', CURRENT_TIMESTAMP)::date)
+      UNION ALL
+      SELECT 'faq'::text, f.id::text, NULL::text, f.question, f.category::text,
+             f.source_url, NULL::text, NULL::text
+      FROM public.faqs f
+      WHERE f.id::text = ANY($2::text[]) AND f.verified = TRUE
+    `, [knowledgeIds, faqIds]);
+    rows = result.rows;
+  } catch (error) {
+    console.error('Không thể kiểm tra nguồn trả lời:', error.message);
+    return insufficient();
+  }
+
+  const resolved = new Map(rows.map(r => [r.type + ':' + r.id, r]));
+  const sources = [];
+  for (const ref of references) {
+    const candidate = candidateMap.get(ref);
+    const actual = resolved.get(candidate.type + ':' + candidate.id);
+    if (!actual || (actual.type === 'knowledge' &&
+        String(actual.document_id) !== String(candidate.document_id))) return insufficient();
+    // Reject a stale/mismatched title rather than attach today's metadata to yesterday's answer.
+    if (String(actual.title) !== String(candidate.title)) return insufficient();
+    sources.push({
+      ref, type: actual.type, id: actual.id, document_id: actual.document_id,
+      title: actual.title, question: actual.title, category: actual.category,
+      source_url: vkuSafeSourceUrl(actual.source_url),
+      page_number: /^[1-9][0-9]*$/.test(String(actual.page_number ?? '')) ? String(actual.page_number) : null,
+      section_title: actual.section_title || null
+    });
+  }
+  const appendix = sources.map(s => '[' + s.ref + '] ' + s.title +
+    (s.page_number ? ' (trang ' + s.page_number + ')' : '') +
+    (s.source_url ? ' — ' + s.source_url : ' — Chưa có URL')).join('\n');
+
+  return {
+    ...base, success: true, answer: body + '\n\nNguồn tham khảo:\n' + appendix,
+    answer_text: body, sources, verified: true,
+    grounding_status: 'cited'
+  };
+}
+
 app.post('/api/ask', requireStudent, async (req, res) => {
   try {
     // Lấy ID sinh viên từ phiên đăng nhập đã xác thực
@@ -869,21 +982,23 @@ app.post('/api/ask', requireStudent, async (req, res) => {
       }
     );
 
-    const aiResult = response.data;
+    const rawAiResult = response.data;
 
     if (
-      !aiResult ||
-      typeof aiResult !== 'object' ||
-      Array.isArray(aiResult) ||
-      aiResult.success === false ||
-      typeof aiResult.answer !== 'string' ||
-      !aiResult.answer.trim()
+      !rawAiResult ||
+      typeof rawAiResult !== 'object' ||
+      Array.isArray(rawAiResult) ||
+      rawAiResult.success === false ||
+      typeof rawAiResult.answer !== 'string' ||
+      !rawAiResult.answer.trim()
     ) {
       return res.status(502).json({
         success: false,
         message: 'Hệ thống AI trả về dữ liệu không hợp lệ.'
       });
     }
+
+    const aiResult = await vkuResolveRagAnswer(rawAiResult);
 
     try {
       // Lưu lịch sử theo tài khoản sinh viên
@@ -895,9 +1010,11 @@ app.post('/api/ask', requireStudent, async (req, res) => {
           matched,
           faq_id,
           category,
-          student_id
+          student_id,
+          sources,
+          grounding_status
         )
-        VALUES ($1, $2, $3, $4, $5, $6)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
         RETURNING id, created_at
         `,
         [
@@ -913,7 +1030,9 @@ app.post('/api/ask', requireStudent, async (req, res) => {
           typeof aiResult.category === 'string'
             ? aiResult.category
             : null,
-          studentId
+          studentId,
+          JSON.stringify(aiResult.sources),
+          aiResult.grounding_status
         ]
       );
 
@@ -1009,6 +1128,8 @@ app.get('/api/history', requireStudent, async (req, res) => {
         matched,
         faq_id,
         category,
+        sources,
+        grounding_status,
         created_at
       FROM chat_history
       WHERE student_id = $1
@@ -1023,7 +1144,10 @@ app.get('/api/history', requireStudent, async (req, res) => {
     return res.json({
       success: true,
       total: result.rows.length,
-      history: result.rows
+      history: result.rows.map(row => ({
+        ...row,
+        answer_text: vkuAnswerText(row.answer, row.sources)
+      }))
     });
 
   } catch (error) {
@@ -1352,6 +1476,8 @@ app.get('/api/admin/history', requireAdmin, async (req, res) => {
         ch.matched,
         ch.faq_id,
         ch.category,
+        ch.sources,
+        ch.grounding_status,
         ch.created_at,
         ch.student_id,
         s.full_name AS student_name,
@@ -1369,7 +1495,10 @@ app.get('/api/admin/history', requireAdmin, async (req, res) => {
     return res.json({
       success: true,
       total: result.rows.length,
-      history: result.rows
+      history: result.rows.map(row => ({
+        ...row,
+        answer_text: vkuAnswerText(row.answer, row.sources)
+      }))
     });
 
   } catch (error) {

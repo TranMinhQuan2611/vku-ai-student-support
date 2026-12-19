@@ -7,6 +7,7 @@ import {
   Sparkles,
   ChevronRight,
   CircleHelp,
+  LogOut,
 } from 'lucide-react';
 
 import { NavLink } from 'react-router-dom';
@@ -48,7 +49,7 @@ const menuItems = [
 // SIDEBAR COMPONENT
 // ==========================================
 
-function Sidebar() {
+function Sidebar({ student, onLogout, loggingOut, logoutError }) {
   return (
     <aside className="sidebar">
       <div className="sidebar-top">
@@ -121,6 +122,20 @@ function Sidebar() {
       </div>
 
       <div className="sidebar-bottom">
+        {student && (
+          <div className="vku-sidebar-account">
+            <strong title={student.full_name}>{student.full_name}</strong>
+            <small title={student.student_code || student.email}>
+              {student.student_code || student.email}
+            </small>
+            <button type="button" className="vku-sidebar-logout"
+              onClick={onLogout} disabled={loggingOut}>
+              <LogOut size={15} /> {loggingOut ? 'Đang đăng xuất...' : 'Đăng xuất'}
+            </button>
+            {logoutError && <p className="vku-sidebar-error" role="alert">{logoutError}</p>}
+          </div>
+        )}
+
         <div className="sidebar-help">
           <CircleHelp size={18} />
           <span>Trung tâm hỗ trợ</span>

@@ -15,8 +15,19 @@ import {
 } from 'lucide-react';
 
 import './HistoryPage.css';
+import SourceReferences from '../components/SourceReferences';
 
 const API_URL = '';
+
+const historyHasAnswer = (item) =>
+  item.grounding_status === 'cited' ||
+  ((!item.grounding_status || item.grounding_status === 'legacy') && item.matched === true);
+
+const historyAnswerStatus = (item) => {
+  if (item.grounding_status === 'cited') return 'Có nguồn tại thời điểm trả lời';
+  if (item.grounding_status === 'insufficient') return 'Chưa đủ nguồn phù hợp';
+  return item.matched ? 'Đã khớp FAQ' : 'Hội thoại cũ chưa lưu trích dẫn';
+};
 
 function HistoryPage() {
   const [history, setHistory] = useState([]);
@@ -221,9 +232,9 @@ function HistoryPage() {
 
             <div>
               <strong>
-                {history.filter((item) => item.matched).length}
+                {history.filter(historyHasAnswer).length}
               </strong>
-              <span>Câu hỏi được giải đáp</span>
+              <span>Câu hỏi có nguồn hoặc FAQ khớp</span>
             </div>
           </div>
 
@@ -380,19 +391,18 @@ function HistoryPage() {
                           Câu trả lời từ trợ lý AI
                         </div>
 
-                        <p>{item.answer}</p>
+                        <p>{item.answer_text || item.answer}</p>
+                        <SourceReferences sources={item.sources} historical />
 
                         <div className="history-answer-footer">
                           <span
                             className={`history-match-badge ${
-                              item.matched
+                              historyHasAnswer(item)
                                 ? 'matched'
                                 : 'unmatched'
                             }`}
                           >
-                            {item.matched
-                              ? 'Đã tìm thấy câu trả lời'
-                              : 'Chưa tìm thấy câu trả lời'}
+                            {historyAnswerStatus(item)}
                           </span>
                         </div>
                       </div>
