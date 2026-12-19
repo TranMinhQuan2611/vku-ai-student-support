@@ -1136,6 +1136,211 @@ app.delete('/api/history', requireStudent, async (req, res) => {
 // CHỈ QUẢN TRỊ VIÊN
 // ==========================================
 
+
+// ==========================================
+// VKU KNOWLEDGE ADMIN API (5.8)
+// ==========================================
+const validKnowledgeId = (value) =>
+  typeof value === 'string' &&
+  /^[1-9][0-9]{0,18}$/.test(value) &&
+  BigInt(value) <= 9223372036854775807n;
+
+const validKnowledgeDate = (value) => {
+  if (value === null) return true;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+};
+
+const knowledgeDocumentFields = `
+  d.id::text AS id, d.source_id::text AS source_id,
+  d.title, d.source_url, d.category, d.document_type,
+  d.issuing_department, d.verification_status, d.document_status,
+  d.is_active, d.verified_at, d.fetched_at,
+  d.effective_from::text, d.effective_until::text,
+  d.content_hash, d.metadata->>'file_hash' AS file_hash,
+  d.metadata->>'quality_status' AS quality_status,
+  d.metadata->>'last_review_note' AS last_review_note,
+  d.structured_content->>'page_count' AS page_count,
+  s.name AS source_name, s.is_active AS source_is_active,
+  s.sync_enabled AS source_sync_enabled,
+  (SELECT COUNT(*)::int FROM knowledge_chunks c
+    WHERE c.document_id = d.id) AS chunk_count
+`;
+
+app.get('/api/admin/knowledge/documents', requireAdmin, async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT ${knowledgeDocumentFields}
+      FROM knowledge_documents d
+      JOIN knowledge_sources s ON s.id = d.source_id
+      ORDER BY CASE WHEN d.verification_status = 'pending' THEN 0 ELSE 1 END,
+               d.updated_at DESC, d.id DESC
+      LIMIT 100
+    `);
+    res.set('Cache-Control', 'no-store');
+    return res.json({ success: true, documents: result.rows });
+  } catch (error) {
+    console.error('Knowledge list error:', error.message);
+    return res.status(500).json({ success: false, message: 'Không thể tải kho tri thức.' });
+  }
+});
+
+app.get('/api/admin/knowledge/documents/:id', requireAdmin, async (req, res) => {
+  if (!validKnowledgeId(req.params.id)) {
+    return res.status(400).json({ success: false, message: 'ID tài liệu không hợp lệ.' });
+  }
+  try {
+    const result = await pool.query(`
+      SELECT ${knowledgeDocumentFields}, d.content
+      FROM knowledge_documents d
+      JOIN knowledge_sources s ON s.id = d.source_id
+      WHERE d.id = $1::bigint
+    `, [req.params.id]);
+    res.set('Cache-Control', 'no-store');
+    if (!result.rows.length) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy tài liệu.' });
+    }
+    return res.json({ success: true, document: result.rows[0] });
+  } catch (error) {
+    console.error('Knowledge detail error:', error.message);
+    return res.status(500).json({ success: false, message: 'Không thể tải tài liệu.' });
+  }
+});
+
+app.patch('/api/admin/knowledge/documents/:id/review', requireAdmin, async (req, res) => {
+  if (!validKnowledgeId(req.params.id) || !req.is('application/json')) {
+    return res.status(400).json({ success: false, message: 'Yêu cầu không hợp lệ.' });
+  }
+  const b = req.body || {};
+  const approve = b.action === 'approve';
+  const note = typeof b.note === 'string' ? b.note.trim() : '';
+  const from = b.effective_from || null;
+  const until = b.effective_until || null;
+  if (
+    !['approve', 'reject'].includes(b.action) ||
+    note.length < 5 || note.length > 1000 ||
+    !['pending', 'verified', 'rejected'].includes(b.expected_status) ||
+    typeof b.expected_is_active !== 'boolean' ||
+    typeof b.expected_content_hash !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(b.expected_content_hash) ||
+    !(b.expected_file_hash === null ||
+      (typeof b.expected_file_hash === 'string' && /^[a-f0-9]{64}$/.test(b.expected_file_hash))) ||
+    !validKnowledgeDate(from) || !validKnowledgeDate(until) ||
+    (from && until && from > until) ||
+    (approve && b.confirmed !== true)
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: 'Kiểm tra ghi chú, ngày hiệu lực và xác nhận đã đối chiếu tài liệu.'
+    });
+  }
+
+  let client;
+  const stop = (status, message) => { const e = new Error(message); e.reviewStatus = status; throw e; };
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+
+    // Match the source->document locking order of the ingestion function.
+    const source = await client.query(`
+      SELECT s.id::text AS id
+      FROM knowledge_sources s
+      JOIN knowledge_documents d ON d.source_id = s.id
+      WHERE d.id = $1::bigint
+      FOR UPDATE OF s
+    `, [req.params.id]);
+    if (!source.rows.length) stop(404, 'Không tìm thấy nguồn tài liệu.');
+
+    const existing = await client.query(`
+      SELECT id::text AS id, source_id::text AS source_id, content_hash,
+             metadata->>'file_hash' AS file_hash, verification_status, is_active,
+             (SELECT COUNT(*)::int FROM knowledge_chunks c
+              WHERE c.document_id = d.id) AS chunk_count
+      FROM knowledge_documents d
+      WHERE id = $1::bigint
+      FOR UPDATE
+    `, [req.params.id]);
+    const old = existing.rows[0];
+    if (!old || old.source_id !== source.rows[0].id) stop(409, 'Tài liệu đã thay đổi. Hãy tải lại.');
+    if (old.content_hash !== b.expected_content_hash ||
+        old.file_hash !== b.expected_file_hash ||
+        old.verification_status !== b.expected_status ||
+        old.is_active !== b.expected_is_active) {
+      stop(409, 'Phiên bản hoặc trạng thái đã thay đổi. Hãy đối chiếu lại bản mới.');
+    }
+    if (approve) {
+      if (old.chunk_count < 1) stop(400, 'Tài liệu chưa có đoạn dữ liệu.');
+      const dateCheck = await client.query(`
+        SELECT
+          ($1::date IS NULL OR $1::date <= timezone('Asia/Ho_Chi_Minh', CURRENT_TIMESTAMP)::date)
+          AND
+          ($2::date IS NULL OR $2::date >= timezone('Asia/Ho_Chi_Minh', CURRENT_TIMESTAMP)::date)
+          AS is_current
+      `, [from, until]);
+      if (!dateCheck.rows[0].is_current) stop(400, 'Ngày hiệu lực không bao gồm ngày hiện tại.');
+    }
+
+    const event = {
+      action: b.action,
+      admin_id: String(req.session.admin.id),
+      note,
+      previous_status: old.verification_status,
+      previous_active: old.is_active,
+      content_hash: old.content_hash,
+      file_hash: old.file_hash,
+      reviewed_at: new Date().toISOString(),
+      effective_from: approve ? from : null,
+      effective_until: approve ? until : null
+    };
+    const result = await client.query(`
+      UPDATE knowledge_documents
+      SET verification_status = $2,
+          document_status = $3,
+          is_active = $4::boolean,
+          verified_at = CASE WHEN $4::boolean THEN CURRENT_TIMESTAMP ELSE NULL END,
+          effective_from = CASE WHEN $4::boolean THEN $5::date ELSE effective_from END,
+          effective_until = CASE WHEN $4::boolean THEN $6::date ELSE effective_until END,
+          metadata = jsonb_set(
+            metadata || jsonb_build_object(
+              'quality_status', CASE WHEN $4::boolean THEN 'reviewed' ELSE 'rejected' END,
+              'last_review_note', $7::text,
+              'last_reviewed_at', CURRENT_TIMESTAMP
+            ),
+            '{review_history}',
+            (CASE WHEN jsonb_typeof(metadata->'review_history') = 'array'
+                  THEN metadata->'review_history' ELSE '[]'::jsonb END)
+              || jsonb_build_array($8::jsonb)
+          ),
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1::bigint
+      RETURNING id::text, verification_status, document_status, is_active
+    `, [old.id, approve ? 'verified' : 'rejected', approve ? 'current' : 'unknown',
+         approve, from, until, note, JSON.stringify(event)]);
+
+    // Approval explicitly activates the registered source, not its scheduling.
+    if (approve) {
+      await client.query(`
+        UPDATE knowledge_sources
+        SET is_active = TRUE, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1::bigint
+      `, [old.source_id]);
+    }
+    await client.query('COMMIT');
+    res.set('Cache-Control', 'no-store');
+    return res.json({ success: true, document: result.rows[0] });
+  } catch (error) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    if (!error.reviewStatus) console.error('Knowledge review error:', error.message);
+    return res.status(error.reviewStatus || 500).json({
+      success: false,
+      message: error.reviewStatus ? error.message : 'Không thể cập nhật kiểm duyệt.'
+    });
+  } finally {
+    if (client) client.release();
+  }
+});
+
 app.get('/api/admin/history', requireAdmin, async (req, res) => {
   try {
     const result = await pool.query(

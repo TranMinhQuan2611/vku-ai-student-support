@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 
 import './AdminPage.css';
+import KnowledgeReviewPanel from './KnowledgeReviewPanel.jsx';
 
 const API_BASE = '';
 
@@ -720,7 +721,7 @@ const handleUpdateSupportRequest = async (id) => {
           </div>
 
                     <div className="admin-header-actions">
-            <button
+            <><KnowledgeReviewPanel /><button
               type="button"
               className="admin-logout-btn"
               onClick={handleLogout}
@@ -731,7 +732,7 @@ const handleUpdateSupportRequest = async (id) => {
               <span>
                 {loggingOut ? 'Đang đăng xuất...' : 'Đăng xuất'}
               </span>
-            </button>
+            </button></>
 
             <div className="admin-hero-icon">
               <LayoutDashboard size={34} />
