@@ -18,7 +18,7 @@ function sourceHref(source) {
 export default function SourceReferences({ sources, historical = false }) {
   if (!Array.isArray(sources) || !sources.length) return null;
   const items = sources.filter(source => source && typeof source.title === 'string' &&
-    ['knowledge', 'faq'].includes(source.type));
+    ['knowledge', 'faq', 'web'].includes(source.type));
   if (!items.length) return null;
 
   return (
@@ -39,7 +39,8 @@ export default function SourceReferences({ sources, historical = false }) {
                   <span className="vku-source-title">{source.title}</span>
                 )}
                 <span className="vku-source-meta">
-                  {source.type === 'faq' ? 'FAQ' : 'Tài liệu'}
+                  {source.type === 'web' ? 'Internet · Chưa kiểm duyệt' : source.type === 'faq' ? 'FAQ' : 'Tài liệu'}
+                  {source.type === 'web' && href ? ' · ' + new URL(href).hostname : ''}
                   {source.page_number ? ' · Trang ' + source.page_number : ''}
                   {!href ? ' · Chưa có liên kết' : ''}
                 </span>
@@ -48,7 +49,10 @@ export default function SourceReferences({ sources, historical = false }) {
           );
         })}
       </ul>
-      <p>{historical ? 'Nguồn có thể đã thay đổi. Hãy đối chiếu văn bản hiện hành.' : 'Đối chiếu nguồn khi cần xác nhận thông tin quan trọng.'}</p>
+      <p>{items.some(source => source.type === 'web')
+        ? 'Nguồn tìm kiếm Internet chưa qua kiểm duyệt. Kiểm tra nội dung gốc và hiệu lực.'
+        : historical ? 'Nguồn có thể đã thay đổi. Hãy đối chiếu văn bản hiện hành.'
+          : 'Đối chiếu nguồn khi cần xác nhận thông tin quan trọng.'}</p>
     </section>
   );
 }

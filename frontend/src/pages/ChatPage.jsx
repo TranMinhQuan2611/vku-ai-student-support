@@ -51,6 +51,7 @@ function ChatPage() {
 
   // Trạng thái chờ AI
   const [isLoading, setIsLoading] = useState(false);
+  const [webSearch, setWebSearch] = useState(true);
 
   const audioRef = useRef(null);
   const audioUrlRef = useRef(null);
@@ -124,6 +125,7 @@ function ChatPage() {
 
         body: JSON.stringify({
           question: text,
+          web_search: webSearch,
           history_ids: messages
             .filter(item => item.role === 'assistant' && item.historyId != null)
             .slice(-4).map(item => item.historyId),
@@ -208,7 +210,7 @@ function ChatPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: message.sources?.length
-            ? message.content.replace(/\[[KF]\d+\]/gi, '').trim()
+            ? message.content.replace(/\[[KFW]\d+\]/gi, '').trim()
             : message.content
         }),
         signal: controller.signal,
@@ -474,6 +476,12 @@ function ChatPage() {
 
           </div>
 
+          <label className="vku-web-toggle"
+            title="Khi bật, hệ thống có thể gửi câu hỏi và chủ đề gần nhất tới công cụ tìm kiếm để lấy nguồn.">
+            <input type="checkbox" checked={webSearch} disabled={isLoading}
+              onChange={(event) => setWebSearch(event.target.checked)} />
+            Tìm Internet khi cần (gửi từ khóa truy vấn)
+          </label>
           <p className="chat-input-note">
             Trợ lý AI hỗ trợ thông tin sinh viên VKU.
             Hãy kiểm tra các thông báo chính thức

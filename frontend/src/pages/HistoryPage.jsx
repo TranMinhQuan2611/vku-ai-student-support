@@ -20,11 +20,12 @@ import SourceReferences from '../components/SourceReferences';
 const API_URL = '';
 
 const historyHasAnswer = (item) =>
-  ['cited', 'general'].includes(item.grounding_status) ||
+  ['cited', 'general', 'web'].includes(item.grounding_status) ||
   ((!item.grounding_status || item.grounding_status === 'legacy') && item.matched === true);
 
 const historyAnswerStatus = (item) => {
   if (item.grounding_status === 'cited') return 'Có nguồn tại thời điểm trả lời';
+  if (item.grounding_status === 'web') return 'Có nguồn Internet · Chưa kiểm duyệt';
   if (item.grounding_status === 'general') return 'Kiến thức Gemini · Chưa đối chiếu';
   if (item.grounding_status === 'conversation') return 'Hội thoại';
   if (item.grounding_status === 'clarification') return 'Hỏi thêm thông tin';

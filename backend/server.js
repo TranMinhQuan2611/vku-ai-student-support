@@ -1000,6 +1000,156 @@ async function vkuResolveRagAnswer(raw, question = raw.question, conversation = 
   };
 }
 
+// VKU live search (5.13). The API key never leaves Backend.
+const vkuWebLimits = new Map();
+function vkuAllowWebSearch(studentId) {
+  const now = Date.now();
+  for (const [key, value] of vkuWebLimits) {
+    if (value.until <= now) vkuWebLimits.delete(key);
+  }
+  const keys = ['all', 'student:' + String(studentId)];
+  const limits = [30, 8];
+  if (keys.some((key, i) => (vkuWebLimits.get(key)?.count || 0) >= limits[i])) return false;
+  for (const key of keys) {
+    const current = vkuWebLimits.get(key) || { until: now + 60000, count: 0 };
+    current.count++;
+    vkuWebLimits.set(key, current);
+  }
+  return true;
+}
+
+// Do not transmit probable credentials, personal identifiers or private account questions.
+function vkuPrivateSearchText(value) {
+  const norm = vkuNormalizeQuestion(value);
+  return /\b(mat khau|api\s*key|token|otp|can cuoc|cmnd|cccd|so dien thoai|tai khoan cua|diem cua (toi|minh|em)|ho so cua (toi|minh|em)|hoc phi cua (toi|minh|em)|thong tin ca nhan|danh sach sinh vien|tra cuu ma sinh vien)\b/.test(norm) ||
+    /[^\s@]+@[^\s@]+\.[^\s@]+|\b\d{2}[A-Z]{2,5}\d{3,}\b|\b(?:\+?84|0)\d{9,10}\b|\b\d{12}\b|tvly-[A-Za-z0-9_-]+/i.test(value);
+}
+
+function vkuSearchQuery(question, conversation) {
+  if (vkuPrivateSearchText(question)) return '';
+  const anchor = vkuIsFollowup(question) && !vkuSocialQuestion(question)
+    ? [...conversation].reverse().find(t => !vkuSocialQuestion(t.question) && !vkuIsFollowup(t.question))
+    : null;
+  if (anchor && vkuPrivateSearchText(anchor.question)) return '';
+  return (anchor ? anchor.question + ' — ' + question : question)
+    .replace(/\s+/g, ' ').trim().slice(0, 400);
+}
+
+function vkuIsOfficialWebUrl(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/\.$/, '');
+    return host === 'vku.udn.vn' || host.endsWith('.vku.udn.vn');
+  } catch (_) {
+    return false;
+  }
+}
+
+function vkuPublicWebUrl(value) {
+  const normalized = vkuSafeSourceUrl(value);
+  if (!normalized || normalized.length > 2048) return null;
+  const parsed = new URL(normalized);
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  // Accept named public hosts; no local hostnames, IP literals or credentials.
+  if (!host.includes('.') || /^[0-9.]+$/.test(host) || host.includes(':') ||
+      /(?:^|\.)(localhost|local|internal|invalid|test|example)$/.test(host)) return null;
+  return parsed.href;
+}
+
+async function vkuSearchInternet(query, official, studentId) {
+  const key = process.env.TAVILY_API_KEY?.trim();
+  if (!key || !query || !vkuAllowWebSearch(studentId)) return [];
+  try {
+    const response = await axios.post('https://api.tavily.com/search', {
+      query,
+      search_depth: 'basic',
+      max_results: 5,
+      include_answer: false,
+      include_raw_content: false,
+      include_images: false,
+      auto_parameters: false,
+      safe_search: true,
+      ...(official ? { include_domains: ['vku.udn.vn'] } : {})
+    }, {
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      timeout: 15000,
+      maxRedirects: 0,
+      maxContentLength: 2 * 1024 * 1024
+    });
+    const results = Array.isArray(response.data?.results) ? response.data.results : [];
+    const seen = new Set();
+    const sources = [];
+    for (const result of results) {
+      const url = vkuPublicWebUrl(result?.url);
+      const title = typeof result?.title === 'string' ? result.title.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+      const content = typeof result?.content === 'string' ? result.content.trim().slice(0, 2200) : '';
+      if (!url || !title || !content || seen.has(url) || (official && !vkuIsOfficialWebUrl(url))) continue;
+      seen.add(url);
+      sources.push({
+        ref: 'W' + (sources.length + 1), type: 'web', id: String(sources.length + 1),
+        title, source_url: url, category: official ? 'Website VKU — chưa kiểm duyệt' : 'Internet',
+        page_number: null, section_title: null, document_id: null,
+        retrieved_at: new Date().toISOString(), content
+      });
+      if (sources.length >= 5) break;
+    }
+    return sources;
+  } catch (error) {
+    // Never log request configuration, raw user query or API key.
+    console.warn('Tavily search unavailable:', error.response?.status || error.code || 'ERROR');
+    return [];
+  }
+}
+
+// Only accept [Wn] linked to this trusted, in-memory search result list.
+function vkuResolveWebAnswer(raw, originalQuestion, sources) {
+  if (!raw || raw.success !== true || raw.response_type !== 'web' ||
+      typeof raw.answer !== 'string' || !Array.isArray(raw.sources)) return null;
+  const body = raw.answer.trim();
+  if (!body || body.length > 12000 || /https?:\/\/|www\.|\[[KF]\d+\]/i.test(body)) return null;
+  const refs = [...new Set([...body.matchAll(/\[(W\d+)\]/gi)].map(m => m[1].toUpperCase()))];
+  const actual = new Map(sources.map(source => [source.ref, source]));
+  const reported = raw.sources.map(source => source?.ref);
+  if (!refs.length || refs.some(ref => !actual.has(ref)) ||
+      reported.length !== refs.length || new Set(reported).size !== refs.length ||
+      refs.some(ref => !reported.includes(ref))) return null;
+  const cited = refs.map(ref => {
+    const { content, ...metadata } = actual.get(ref);
+    return metadata;
+  });
+  const appendix = cited.map(s => '[' + s.ref + '] ' + s.title + ' — ' + s.source_url).join('\n');
+  return {
+    question: originalQuestion, success: true,
+    answer: body + '\n\nNguồn tham khảo:\n' + appendix, answer_text: body,
+    sources: cited, grounding_status: 'web', response_type: 'web',
+    verified: false, matched: false, faq_id: null, category: null, score: 0,
+    ai_generated: true, provider: 'Google Gemini + Tavily Search',
+    model: 'gemini-3.1-flash-lite'
+  };
+}
+
+async function vkuTryWebAnswer({ question, conversation, studentId, webhookUrl, initial, startedAt, enabled }) {
+  if (!enabled || !initial || vkuSocialQuestion(question) || !process.env.TAVILY_API_KEY?.trim()) return initial;
+  const official = vkuOfficialHint(question, conversation);
+  const eligible = (initial.grounding_status === 'general' && !official && initial.needs_web !== false) ||
+    (initial.grounding_status === 'insufficient');
+  if (!eligible || Date.now() - startedAt > 35000) return initial;
+  const query = vkuSearchQuery(question, conversation);
+  if (!query) return initial;
+  const sources = await vkuSearchInternet(query, official, studentId);
+  if (!sources.length || Date.now() - startedAt > 50000) return initial;
+  try {
+    const timeout = Math.min(25000, 65000 - (Date.now() - startedAt));
+    if (timeout < 1500) return initial;
+    const response = await axios.post(webhookUrl, {
+      question, conversation, web_mode: true, web_official: official, web_sources: sources
+    }, { timeout, headers: { 'Content-Type': 'application/json' } });
+    return vkuResolveWebAnswer(response.data, question, sources) || initial;
+  } catch (error) {
+    console.warn('Web answer unavailable:', error.response?.status || error.code || 'ERROR');
+    return initial;
+  }
+}
+
 app.post('/api/ask', requireStudent, async (req, res) => {
   try {
     // Lấy ID sinh viên từ phiên đăng nhập đã xác thực
@@ -1033,6 +1183,7 @@ app.post('/api/ask', requireStudent, async (req, res) => {
       process.env.N8N_WEBHOOK_URL ||
       'http://localhost:5678/webhook/student-ai-gemini';
 
+    const startedAt = Date.now();
     const response = await axios.post(
       webhookUrl,
       {
@@ -1063,7 +1214,11 @@ app.post('/api/ask', requireStudent, async (req, res) => {
       });
     }
 
-    const aiResult = await vkuResolveRagAnswer(rawAiResult, cleanQuestion, conversation);
+    const initial = await vkuResolveRagAnswer(rawAiResult, cleanQuestion, conversation);
+    const aiResult = await vkuTryWebAnswer({
+      question: cleanQuestion, conversation, studentId, webhookUrl, initial, startedAt,
+      enabled: req.body?.web_search === true
+    });
 
     try {
       // Lưu lịch sử theo tài khoản sinh viên

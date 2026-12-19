@@ -36,3 +36,19 @@
   font-size: 12px;
   line-height: 1.5;
 }
+
+.vku-web-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #526579;
+  cursor: pointer;
+}
+.vku-web-toggle input {
+  accent-color: #345ac5;
+  width: 14px;
+  height: 14px;
+}
