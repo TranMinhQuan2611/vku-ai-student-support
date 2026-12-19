@@ -1,0 +1,561 @@
+{
+  "name": "VKU Official Website Sync",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -48,
+        -16
+      ],
+      "id": "d284ea66-7148-41c3-84ed-7084648769d0",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM public.claim_vku_website_source($1::text);",
+        "options": {
+          "queryReplacement": "={{ [$json.sync_type] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        432,
+        80
+      ],
+      "id": "e17a02fb-8442-43ed-ab8a-444c306eed50",
+      "name": "Load VKU Knowledge Sources"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.source_url }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "html"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        656,
+        80
+      ],
+      "id": "d18420cb-ac15-4043-8ef0-667212d03622",
+      "name": "Fetch VKU Source HTML",
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "extractHtmlContent",
+        "dataPropertyName": "html",
+        "extractionValues": {
+          "values": [
+            {
+              "key": "article_links",
+              "cssSelector": "a[href$=\".html\"]",
+              "returnValue": "attribute",
+              "attribute": "href",
+              "returnArray": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.html",
+      "typeVersion": 1.2,
+      "position": [
+        864,
+        80
+      ],
+      "id": "936f50ff-a64f-4d8b-bb88-dc8fa8109a02",
+      "name": "Extract Article Links",
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $('Load VKU Knowledge Sources').first().json;\nconst input = $input.first()?.json || {};\nconst links = input.article_links;\nconst origin = 'https://daotao.vku.udn.vn';\nconst prefixes = ['thong-bao-ctsv','thong-bao-tai-vu','thong-bao-khao-thi','thong-bao-dao-tao'];\nconst marker = (reason, failed = false) => [{json: {no_articles: true, reason, failed}}];\nif (!prefixes.includes(src.article_prefix)) return marker('Invalid source prefix', true);\nif (!Array.isArray(links) || !links.length) return marker('No article links extracted', true);\n\nconst blocked = /(?:^|-)(?:danh-sach|ket-qua|bang-diem|diem-thi|chua-nop|no-hoc-phi|cong-no|hoan-thi|vang-thi|ky-luat|vi-pham|canh-bao-hoc-vu|buoc-thoi-hoc|diem-ren-luyen)(?:-|$)/i;\nconst allowed = /(?:^|-)(?:thong-bao|huong-dan|ke-hoach|lich-thi|hoc-bong|chinh-sach|nhan-ho-so|dang-ky|muc-thu)(?:-|$)/i;\nconst pattern = new RegExp('^https://daotao[.]vku[.]udn[.]vn/' + src.article_prefix + '/([A-Za-z0-9-]+)-(\\\\d+)\\\\.html$');\nconst selected = new Map();\nfor (const link of links) {\n    if (typeof link !== 'string') continue;\n    let url = link.trim();\n    if (url.startsWith('/' + src.article_prefix + '/')) url = origin + url;\n    const match = url.match(pattern);\n    if (!match || blocked.test(match[1]) || !allowed.test(match[1])) continue;\n    if (!selected.has(match[2])) selected.set(match[2], {url, id: match[2]});\n}\nconst articles = [...selected.values()].sort((a,b) => Number(b.id) - Number(a.id)).slice(0,3);\nif (!articles.length) return marker('No eligible general announcements');\nreturn articles.map(a => ({json: {\n    source_id: String(src.source_id),\n    source_name: src.name,\n    category: src.category,\n    external_id: a.id,\n    article_url: a.url,\n    document_type: 'html',\n    collection_mode: 'website-v2',\n    verification_status: 'pending'\n}}));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1088,
+        80
+      ],
+      "id": "f96d5fce-01ae-42bb-99f3-585959d17164",
+      "name": "Filter Official Article Links"
+    },
+    {
+      "parameters": {
+        "options": {
+          "reset": false
+        }
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1744,
+        80
+      ],
+      "id": "48d78a1d-44fe-4b81-871d-d102b961236e",
+      "name": "Process VKU Articles"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.article_url }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "article_html"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1968,
+        288
+      ],
+      "id": "20b0d2bf-ff72-4b3d-aa12-b2740f78a141",
+      "name": "Fetch Article HTML",
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "extractHtmlContent",
+        "dataPropertyName": "article_html",
+        "extractionValues": {
+          "values": [
+            {
+              "key": "title",
+              "cssSelector": "#page-title"
+            },
+            {
+              "key": "content_text",
+              "cssSelector": "article.node-baiviet .field-name-body"
+            },
+            {
+              "key": "content_html",
+              "cssSelector": "article.node-baiviet .field-name-body",
+              "returnValue": "html"
+            },
+            {
+              "key": "published_raw",
+              "cssSelector": "article.node-baiviet .submitted"
+            },
+            {
+              "key": "attachment_links",
+              "cssSelector": ".field-name-field-file-dinh-kem a[href]",
+              "returnValue": "attribute",
+              "attribute": "href",
+              "returnArray": true
+            },
+            {
+              "key": "inline_links",
+              "cssSelector": "article.node-baiviet .field-name-body a[href]",
+              "returnValue": "attribute",
+              "attribute": "href",
+              "returnArray": true
+            },
+            {
+              "key": "tables_html",
+              "cssSelector": "article.node-baiviet .field-name-body table",
+              "returnValue": "html",
+              "returnArray": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.html",
+      "typeVersion": 1.2,
+      "position": [
+        2192,
+        288
+      ],
+      "id": "37e39f70-ce9c-4c56-9e72-1e193f684c24",
+      "name": "Extract Article Content",
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "try {\n    const normalized = (() => {\nconst extracted = $json;\n\n// Retrieve original article metadata\nconst article = $('Process VKU Articles').item.json;\n\n// Normalize text while preserving paragraphs\nfunction normalizeText(value) {\n    return String(value ?? '')\n        .normalize('NFC')\n        .replace(/\\r\\n?/g, '\\n')\n        .replace(/\\u00A0/g, ' ')\n        .replace(/[\\u200B\\uFEFF]/g, '')\n        .replace(/[ \\t]+/g, ' ')\n        .replace(/ *\\n */g, '\\n')\n        .replace(/\\n{3,}/g, '\\n\\n')\n        .trim();\n}\n\n// Normalize article title\nfunction normalizeTitle(value) {\n    return normalizeText(value)\n        .replace(/\\s+/g, ' ')\n        .trim();\n}\n\n// Convert publication date to YYYY-MM-DD\nfunction normalizeDate(value) {\n    const text = String(value ?? '');\n\n    const match = text.match(\n        /(\\d{2})[\\/.-](\\d{2})[\\/.-](\\d{4})/\n    );\n\n    if (!match) {\n        return null;\n    }\n\n    const [, day, month, year] = match;\n\n    const isoDate = `${year}-${month}-${day}`;\n    const date = new Date(`${isoDate}T00:00:00Z`);\n\n    if (\n        Number.isNaN(date.getTime()) ||\n        date.toISOString().slice(0, 10) !== isoDate\n    ) {\n        return null;\n    }\n\n    return isoDate;\n}\n\n// Normalize URL without using the URL constructor\nfunction normalizeUrl(value) {\n    if (typeof value !== 'string') {\n        return null;\n    }\n\n    let raw = value.trim();\n\n    if (\n        !raw ||\n        raw.startsWith('#') ||\n        /[\\s\\\\\\u0000-\\u001F\\u007F]/.test(raw)\n    ) {\n        return null;\n    }\n\n    raw = raw.replace(/&amp;/gi, '&');\n\n    const base = String(\n        article.article_url ?? ''\n    ).trim();\n\n    const originMatch = base.match(\n        /^(https?):\\/\\/([^/?#]+)/i\n    );\n\n    if (!originMatch) {\n        return null;\n    }\n\n    const origin =\n        originMatch[1] + '://' + originMatch[2];\n\n    let absoluteUrl;\n\n    // Absolute HTTP or HTTPS URL\n    if (/^https?:\\/\\//i.test(raw)) {\n        absoluteUrl = raw;\n    }\n\n    // Protocol-relative URL\n    else if (raw.startsWith('//')) {\n        absoluteUrl = originMatch[1] + ':' + raw;\n    }\n\n    // Reject unsupported protocols\n    else if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) {\n        return null;\n    }\n\n    // Root-relative URL\n    else if (raw.startsWith('/')) {\n        absoluteUrl = origin + raw;\n    }\n\n    // Query-only URL\n    else if (raw.startsWith('?')) {\n        absoluteUrl = base.split(/[?#]/)[0] + raw;\n    }\n\n    // Relative URL\n    else {\n        const cleanBase = base.split(/[?#]/)[0];\n\n        const directory = cleanBase.slice(\n            0,\n            cleanBase.lastIndexOf('/') + 1\n        );\n\n        absoluteUrl = directory + raw;\n    }\n\n    // Remove fragment\n    absoluteUrl = absoluteUrl.split('#')[0];\n\n    const match = absoluteUrl.match(\n        /^(https?):\\/\\/([^/?#]+)([^?#]*)(\\?[^#]*)?$/i\n    );\n\n    if (!match) {\n        return null;\n    }\n\n    const [, protocol, host, path, query] = match;\n\n    // Reject embedded credentials\n    if (\n        host.includes('@') ||\n        !/^[a-z0-9.-]+(?::\\d+)?$/i.test(host)\n    ) {\n        return null;\n    }\n\n    // Normalize relative path segments\n    const segments = [];\n\n    for (const segment of path.split('/')) {\n        if (segment === '.') {\n            continue;\n        }\n\n        if (segment === '..') {\n            if (segments.length > 1) {\n                segments.pop();\n            }\n            continue;\n        }\n\n        segments.push(segment);\n    }\n\n    const normalizedPath =\n        segments.join('/') || '/';\n\n    return (\n        protocol.toLowerCase() +\n        '://' +\n        host.toLowerCase() +\n        normalizedPath +\n        (query || '')\n    );\n}\n\n// Normalize and deduplicate HTTP(S) links\nfunction normalizeLinks(values) {\n    const input = Array.isArray(values)\n        ? values\n        : [values];\n\n    const links = new Set();\n\n    for (const value of input) {\n        const normalized = normalizeUrl(value);\n\n        if (normalized) {\n            links.add(normalized);\n        }\n    }\n\n    return [...links];\n}\n\n// Normalize title and content\nconst title = normalizeTitle(extracted.title);\n\nconst contentText = normalizeText(\n    extracted.content_text\n);\n\nif (!title) {\n    throw new Error(\n        'Article title is empty after normalization'\n    );\n}\n\nif (!contentText) {\n    throw new Error(\n        'Article content is empty after normalization'\n    );\n}\n\n// Preserve original article HTML\nconst contentHtml = String(\n    extracted.content_html ?? ''\n).trim();\n\n// Normalize attachment links\nconst attachmentLinks = normalizeLinks(\n    extracted.attachment_links\n);\n\n// Normalize inline links\nconst inlineLinks = normalizeLinks(\n    extracted.inline_links\n);\n\n// Preserve HTML table structure\nconst tablesHtml = Array.isArray(\n    extracted.tables_html\n)\n    ? extracted.tables_html\n        .map(value => String(value ?? '').trim())\n        .filter(Boolean)\n    : [];\n\n// Return normalized knowledge document\nreturn {\n    json: {\n        source_id: article.source_id,\n        source_name: article.source_name,\n        category: article.category,\n\n        external_id: article.external_id,\n        source_url: article.article_url,\n\n        document_type: 'html',\n\n        title: title,\n\n        content_text: contentText,\n        content_html: contentHtml,\n\n        published_raw: normalizeText(\n            extracted.published_raw\n        ),\n\n        published_date: normalizeDate(\n            extracted.published_raw\n        ),\n\n        attachment_links: attachmentLinks,\n        inline_links: inlineLinks,\n        tables_html: tablesHtml,\n\n        content_length: contentText.length,\n        attachment_count: attachmentLinks.length,\n        inline_link_count: inlineLinks.length,\n        table_count: tablesHtml.length,\n\n        language: 'vi',\n\n        collection_mode: 'website-v2',\n        verification_status: 'pending',\n\n        fetched_at: new Date().toISOString()\n    }\n};\n\n    })();\n    const doc = normalized.json;\n    const text = (String(doc.title || '') + '\\n' + String(doc.content_text || ''))\n        .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/[đĐ]/g,'d').toLowerCase();\n    // Conservative screening. Never follow/download article attachments.\n    const sensitive = /danh\\s+sach\\s+(?:sinh\\s+vien|thi\\s+sinh)|bang\\s+diem|ket\\s+qua\\s+(?:thi|hoc\\s+tap)|danh\\s+sach[^\\n]{0,50}(?:no\\s+hoc\\s+phi|chua\\s+nop)|(?:mssv|ma\\s+sinh\\s+vien|ma\\s+sv)\\s*[:\\-]?\\s*\\b(?=[a-z0-9]*\\d)[a-z0-9]{6,16}\\b|(?:cccd|can\\s+cuoc\\s+cong\\s+dan)\\s*[:\\-]?\\s*\\d{9,12}/i;\n    const title = String(doc.title || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').replace(/[đĐ]/g,'d').toLowerCase();\n    const blockedTitle = /danh\\s+sach|bang\\s+diem|ket\\s+qua|chua\\s+nop|no\\s+hoc\\s+phi|cong\\s+no|ky\\s+luat|buoc\\s+thoi\\s+hoc/;\n    if (sensitive.test(text) || blockedTitle.test(title)) {\n        return {json:{excluded: true, external_id: String(doc.external_id || ''), reason:'Potential personal/student records'}};\n    }\n    return normalized;\n} catch (err) {\n    return {json:{collection_failed:true, reason:'Article fetch or normalization failed'}};\n}\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2416,
+        288
+      ],
+      "id": "de9df527-8570-482a-bed1-0cf6a74fadea",
+      "name": "Normalize Document"
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2624,
+        288
+      ],
+      "id": "bd6c66b7-021e-4438-8303-fec01df62676",
+      "name": "Respect VKU Rate Limit",
+      "webhookId": "e9d59d6f-adf6-4d55-a4b4-5ac5b9ab9dd8"
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $('Load VKU Knowledge Sources').first().json;\nconst items = $input.all().map(item => item.json);\nconst documents = [];\nconst reasons = [];\nlet excluded = 0;\nlet failed = 0;\nconst seen = new Set();\nfor (const d of items) {\n    if (d.no_articles) {\n        if (d.failed) failed++;\n        reasons.push({reason: d.reason || 'No eligible articles'});\n        continue;\n    }\n    if (d.excluded) {\n        excluded++;\n        reasons.push({external_id: d.external_id || null, reason: d.reason});\n        continue;\n    }\n    if (d.collection_failed) {\n        failed++;\n        reasons.push({reason: d.reason});\n        continue;\n    }\n    const id = String(d.external_id || '');\n    const pattern = new RegExp('^https://daotao[.]vku[.]udn[.]vn/' + src.article_prefix + '/[A-Za-z0-9-]+-\\\\d+\\\\.html$');\n    const length = String(d.content_text || '').trim().length;\n    if (String(d.source_id || '') !== String(src.source_id) || seen.has(id) ||\n        !/^\\d+$/.test(id) || !pattern.test(String(d.source_url || '')) ||\n        !String(d.source_url || '').endsWith('-'+id+'.html') ||\n        d.document_type !== 'html' || d.verification_status !== 'pending' ||\n        !String(d.title || '').trim() || String(d.title).length > 500 ||\n        length < 100 || length > 300000 || String(d.content_html || '').length > 2000000 ||\n        !/^\\d{4}-\\d{2}-\\d{2}$/.test(String(d.published_date || '')) ||\n        !['attachment_links','inline_links','tables_html'].every(k => Array.isArray(d[k]))) {\n        failed++;\n        reasons.push({external_id: id || null, reason:'Article validation failed'});\n        continue;\n    }\n    seen.add(id);\n    documents.push({\n        source_id: String(d.source_id), external_id: id, source_url: d.source_url,\n        document_type: 'html', title: d.title, content_text: d.content_text,\n        content_html: d.content_html, published_raw: d.published_raw,\n        published_date: d.published_date, attachment_links: d.attachment_links,\n        inline_links: d.inline_links, tables_html: d.tables_html, fetched_at: d.fetched_at\n    });\n}\nreturn [{json:{\n    source_id: String(src.source_id), sync_log_id: String(src.sync_log_id),\n    sync_type: src.sync_type, documents, excluded_count: excluded, failed_count: failed, reasons\n}}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2192,
+        16
+      ],
+      "id": "4332d14c-8bd3-4084-817e-5d945701ea5d",
+      "name": "Validate Collected Documents"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT public.finish_vku_website_sync($1::jsonb) AS result;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        2432,
+        16
+      ],
+      "id": "f72935c0-e053-4a71-b9a5-b9342ad6f6e4",
+      "name": "Save Website Knowledge"
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{json:{sync_type:'manual'}}];"
+      },
+      "name": "Manual Sync Mode",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        176,
+        -16
+      ],
+      "id": "ea75a44d-d99b-4776-bba2-a22b13d07168"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours"
+            }
+          ]
+        }
+      },
+      "name": "Website Hourly Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -48,
+        176
+      ],
+      "id": "7e3e425c-0571-4311-873b-bb4daeb1a3a1"
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{json:{sync_type:'scheduled'}}];"
+      },
+      "name": "Scheduled Sync Mode",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        176,
+        176
+      ],
+      "id": "f3aaaadb-a0be-4a4b-a2c6-2e638858ca4f"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "544fb98e-52b1-4381-b05f-eff615db6c81",
+              "leftValue": "={{ !!$json.article_url }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1312,
+        80
+      ],
+      "id": "4567fd81-b0fc-4cbe-b02e-731b510f8ede",
+      "name": "Has Eligible Articles?"
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1536,
+        80
+      ],
+      "id": "0b210c31-191c-44b7-b00c-d70f847d9e40",
+      "name": "Wait Before Articles",
+      "webhookId": "ab719884-86be-4ef8-9a03-0f4ec30b76a8"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Manual Sync Mode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Sync Mode": {
+      "main": [
+        [
+          {
+            "node": "Load VKU Knowledge Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Website Hourly Schedule": {
+      "main": [
+        [
+          {
+            "node": "Scheduled Sync Mode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scheduled Sync Mode": {
+      "main": [
+        [
+          {
+            "node": "Load VKU Knowledge Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load VKU Knowledge Sources": {
+      "main": [
+        [
+          {
+            "node": "Fetch VKU Source HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch VKU Source HTML": {
+      "main": [
+        [
+          {
+            "node": "Extract Article Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Article Links": {
+      "main": [
+        [
+          {
+            "node": "Filter Official Article Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Official Article Links": {
+      "main": [
+        [
+          {
+            "node": "Has Eligible Articles?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Eligible Articles?": {
+      "main": [
+        [
+          {
+            "node": "Wait Before Articles",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Validate Collected Documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Before Articles": {
+      "main": [
+        [
+          {
+            "node": "Process VKU Articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process VKU Articles": {
+      "main": [
+        [
+          {
+            "node": "Validate Collected Documents",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fetch Article HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Article HTML": {
+      "main": [
+        [
+          {
+            "node": "Extract Article Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Article Content": {
+      "main": [
+        [
+          {
+            "node": "Normalize Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Document": {
+      "main": [
+        [
+          {
+            "node": "Respect VKU Rate Limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respect VKU Rate Limit": {
+      "main": [
+        [
+          {
+            "node": "Process VKU Articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Collected Documents": {
+      "main": [
+        [
+          {
+            "node": "Save Website Knowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "4babd764-d151-4365-b07e-5acff5d8a729",
+  "meta": {
+    "instanceId": "6aee891d9e6967f9d73c4d6bc6f33f4996933877a65289c00a14b8ec1fc75693"
+  },
+  "nodeGroups": [],
+  "id": "RwisXCLVGGOQ9hiJ",
+  "tags": []
+}
