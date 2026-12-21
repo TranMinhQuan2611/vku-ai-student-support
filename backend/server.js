@@ -1055,7 +1055,53 @@ function vkuPublicWebUrl(value) {
   return parsed.href;
 }
 
+
+// VKU official source priority (5.14)
+function vkuWantsOfficialSource(value) {
+  return /\b(tai lieu chinh thuc|nguon chinh thuc|official documentation|official docs|official source)\b/.test(
+    vkuNormalizeQuestion(value)
+  );
+}
+
+function vkuWantsWebSource(value) {
+  return vkuWantsOfficialSource(value) ||
+    /\b(trich dan|nguon tham khao|tim kiem internet|tra cuu|moi nhat)\b/.test(
+      vkuNormalizeQuestion(value)
+    );
+}
+
+function vkuPreferredDocDomains(value) {
+  const q = vkuNormalizeQuestion(value);
+  const rules = [
+    [/\bdocker\b/, 'docs.docker.com'],
+    [/\bpython\b/, 'docs.python.org'],
+    [/\bpostgres(ql)?\b/, 'postgresql.org'],
+    [/\breact(js)?\b/, 'react.dev'],
+    [/\bnode(?:\.?js)?\b/, 'nodejs.org'],
+    [/\bn8n\b/, 'docs.n8n.io'],
+    [/\bgithub\b/, 'docs.github.com'],
+    [/\bgit\b/, 'git-scm.com'],
+    [/\b(kubernetes|k8s)\b/, 'kubernetes.io']
+  ];
+  return rules.filter(([pattern]) => pattern.test(q))
+    .map(([, domain]) => domain);
+}
+
+function vkuHostMatches(url, domains) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return domains.some(d => host === d || host.endsWith('.' + d));
+  } catch (_) {
+    return false;
+  }
+}
+
 async function vkuSearchInternet(query, official, studentId) {
+  const preferred = vkuPreferredDocDomains(query);
+  const domains = official
+    ? ['vku.udn.vn']
+    : vkuWantsOfficialSource(query) ? preferred : [];
+
   const key = process.env.TAVILY_API_KEY?.trim();
   if (!key || !query || !vkuAllowWebSearch(studentId)) return [];
   try {
@@ -1068,21 +1114,25 @@ async function vkuSearchInternet(query, official, studentId) {
       include_images: false,
       auto_parameters: false,
       safe_search: true,
-      ...(official ? { include_domains: ['vku.udn.vn'] } : {})
+      ...(domains.length ? { include_domains: domains } : {})
     }, {
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
       timeout: 15000,
       maxRedirects: 0,
       maxContentLength: 2 * 1024 * 1024
     });
-    const results = Array.isArray(response.data?.results) ? response.data.results : [];
+    const results = Array.isArray(response.data?.results)
+      ? [...response.data.results].sort((a, b) =>
+          Number(vkuHostMatches(b.url, preferred)) -
+          Number(vkuHostMatches(a.url, preferred)))
+      : [];
     const seen = new Set();
     const sources = [];
     for (const result of results) {
       const url = vkuPublicWebUrl(result?.url);
       const title = typeof result?.title === 'string' ? result.title.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
       const content = typeof result?.content === 'string' ? result.content.trim().slice(0, 2200) : '';
-      if (!url || !title || !content || seen.has(url) || (official && !vkuIsOfficialWebUrl(url))) continue;
+      if (!url || !title || !content || seen.has(url) || (domains.length && !vkuHostMatches(url, domains))) continue;
       seen.add(url);
       sources.push({
         ref: 'W' + (sources.length + 1), type: 'web', id: String(sources.length + 1),
@@ -1130,7 +1180,7 @@ function vkuResolveWebAnswer(raw, originalQuestion, sources) {
 async function vkuTryWebAnswer({ question, conversation, studentId, webhookUrl, initial, startedAt, enabled }) {
   if (!enabled || !initial || vkuSocialQuestion(question) || !process.env.TAVILY_API_KEY?.trim()) return initial;
   const official = vkuOfficialHint(question, conversation);
-  const eligible = (initial.grounding_status === 'general' && !official && initial.needs_web !== false) ||
+  const eligible = (initial.grounding_status === 'general' && !official && (initial.needs_web !== false || vkuWantsWebSource(question))) ||
     (initial.grounding_status === 'insufficient');
   if (!eligible || Date.now() - startedAt > 35000) return initial;
   const query = vkuSearchQuery(question, conversation);
