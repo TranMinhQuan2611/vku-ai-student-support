@@ -1096,6 +1096,30 @@ function vkuHostMatches(url, domains) {
   }
 }
 
+// VKU canonical web source deduplication (5.16).
+// A canonical key is for comparison only. Store the URL actually returned by Tavily.
+function vkuWebDedupKey(url) {
+  const u = new URL(url);
+  u.hash = '';
+  for (const name of [...u.searchParams.keys()]) {
+    if (/^(?:utm_.+|fbclid|gclid|msclkid)$/i.test(name)) u.searchParams.delete(name);
+  }
+  // Docker Docs sometimes provides both Markdown and HTML for the same page.
+  // Do not assume these aliases exist at arbitrary websites.
+  if (u.hostname === 'docs.docker.com') {
+    u.pathname = u.pathname
+      .replace(/\/index\.(?:md|html)$/i, '/')
+      .replace(/\.md$/i, '')
+      .replace(/\/+$/, '') || '/';
+  }
+  return u.href;
+}
+
+function vkuWebMarkdownVariant(url) {
+  const u = new URL(url);
+  return u.hostname === 'docs.docker.com' && /\.md$/i.test(u.pathname);
+}
+
 async function vkuSearchInternet(query, official, studentId) {
   const preferred = vkuPreferredDocDomains(query);
   const domains = official
@@ -1126,14 +1150,21 @@ async function vkuSearchInternet(query, official, studentId) {
           Number(vkuHostMatches(b.url, preferred)) -
           Number(vkuHostMatches(a.url, preferred)))
       : [];
-    const seen = new Set();
-    const sources = [];
+    const unique = new Map();
     for (const result of results) {
       const url = vkuPublicWebUrl(result?.url);
       const title = typeof result?.title === 'string' ? result.title.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
       const content = typeof result?.content === 'string' ? result.content.trim().slice(0, 2200) : '';
-      if (!url || !title || !content || seen.has(url) || (domains.length && !vkuHostMatches(url, domains))) continue;
-      seen.add(url);
+      if (!url || !title || !content || (domains.length && !vkuHostMatches(url, domains))) continue;
+      const key = vkuWebDedupKey(url);
+      const existing = unique.get(key);
+      // Prefer the real HTML result to a Markdown variant of the same Docker page.
+      if (!existing || (vkuWebMarkdownVariant(existing.url) && !vkuWebMarkdownVariant(url))) {
+        unique.set(key, { url, title, content });
+      }
+    }
+    const sources = [];
+    for (const { url, title, content } of unique.values()) {
       sources.push({
         ref: 'W' + (sources.length + 1), type: 'web', id: String(sources.length + 1),
         title, source_url: url, category: official ? 'Website VKU — chưa kiểm duyệt' : 'Internet',

@@ -16,6 +16,7 @@ import {
 
 import './HistoryPage.css';
 import SourceReferences from '../components/SourceReferences';
+import AnswerMarkdown from '../components/AnswerMarkdown';
 
 const API_URL = '';
 
@@ -395,7 +396,7 @@ function HistoryPage() {
                           Câu trả lời từ trợ lý AI
                         </div>
 
-                        <p>{item.answer_text || item.answer}</p>
+                        <AnswerMarkdown text={item.answer_text || item.answer} />
                         <SourceReferences sources={item.sources} historical />
                         {item.grounding_status === 'general' && (
                           <p className="vku-general-source">

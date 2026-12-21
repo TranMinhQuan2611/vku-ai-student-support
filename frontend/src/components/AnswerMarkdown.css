@@ -1,0 +1,73 @@
+.vku-markdown {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+}
+.vku-markdown > :first-child { margin-top: 0; }
+.vku-markdown > :last-child { margin-bottom: 0; }
+.vku-markdown p, .history-item-answer .vku-markdown p { margin: 0 0 .7em; }
+.vku-markdown > p:last-child, .history-item-answer .vku-markdown > p:last-child { margin-bottom: 0; }
+.vku-markdown h1, .vku-markdown h2, .vku-markdown h3,
+.vku-markdown h4, .vku-markdown h5, .vku-markdown h6 {
+  margin: 1em 0 .4em;
+  line-height: 1.35;
+  font-size: 1.08em;
+  font-weight: 700;
+}
+.vku-markdown h1 { font-size: 1.35em; }
+.vku-markdown h2 { font-size: 1.2em; }
+.vku-markdown ul, .vku-markdown ol {
+  margin: .5em 0 .7em;
+  padding-left: 1.6em;
+}
+.vku-markdown ul { list-style: disc outside; }
+.vku-markdown ol { list-style: decimal outside; }
+.vku-markdown li { margin: .2em 0; }
+.vku-markdown li > p { margin: .15em 0; }
+.vku-markdown blockquote {
+  border-left: 3px solid #a7b9ce;
+  margin: .75em 0;
+  padding: .2em .8em;
+  color: #425970;
+}
+.vku-markdown hr { border: 0; border-top: 1px solid #ccd7e5; margin: 1em 0; }
+.vku-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: .9em;
+  border-radius: 4px;
+  padding: .12em .3em;
+  background: #e7edf5;
+  color: #1c3550;
+}
+.vku-markdown pre {
+  white-space: pre;
+  overflow-x: auto;
+  overflow-wrap: normal;
+  margin: .75em 0;
+  max-width: 100%;
+  padding: 14px;
+  border-radius: 8px;
+  background: #17263a;
+  color: #eaf1f9;
+}
+.vku-markdown pre code {
+  display: block;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.vku-markdown-table { overflow-x: auto; max-width: 100%; margin: .7em 0; }
+.vku-markdown table { width: 100%; border-collapse: collapse; font-size: .95em; }
+.vku-markdown th, .vku-markdown td {
+  border: 1px solid #cbd5e1;
+  padding: 7px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.vku-markdown th { background: #e8eff8; font-weight: 650; }

@@ -14,6 +14,7 @@ import {
 
 import './ChatPage.css';
 import SourceReferences from '../components/SourceReferences';
+import AnswerMarkdown from '../components/AnswerMarkdown';
 
 const API_URL = '/api/ask';
 const TTS_URL = '/api/tts';
@@ -367,7 +368,9 @@ function ChatPage() {
                   </div>
 
                   <div className="chat-bubble">
-                    {message.content}
+                    {message.role === 'assistant'
+                      ? <AnswerMarkdown text={message.content} />
+                      : message.content}
                   </div>
 
                   {message.role === 'assistant' && (
