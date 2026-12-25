@@ -1257,49 +1257,85 @@ app.post('/api/ask', requireStudent, async (req, res) => {
       });
     }
 
-    // Only send prior turns selected by the current chat and owned by this student.
-    const conversation = await vkuLoadConversation(studentId, req.body?.history_ids);
+    // VKU assistant capability questions
+    const normalizedIntro = cleanQuestion
+      .toLocaleLowerCase('vi')
+      .normalize('NFD')
+      .replace(/\p{M}/gu, '')
+      .replace(/đ/g, 'd')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
 
-    const webhookUrl =
-      process.env.N8N_WEBHOOK_URL ||
-      'http://localhost:5678/webhook/student-ai-gemini';
+    const isCapabilityQuestion =
+      /^(?:(?:xin chao|chao ban|hi|hello) )?(?:ban (?:la ai|co the (?:giup toi|ho tro toi|lam) (?:nhung gi|gi)|lam duoc (?:nhung gi|gi))|toi co the hoi ban (?:nhung gi|gi))$/
+        .test(normalizedIntro);
 
-    const startedAt = Date.now();
-    const response = await axios.post(
-      webhookUrl,
-      {
+    let aiResult;
+
+    if (isCapabilityQuestion) {
+      const answer = 'Xin chào! Tôi là trợ lý AI hỗ trợ sinh viên VKU. Tôi có thể giải thích kiến thức học tập, hỗ trợ lập trình, tra cứu thông tin VKU từ nguồn đã kiểm duyệt, tìm kiếm tài liệu trên Internet khi được bật và hướng dẫn gửi yêu cầu hỗ trợ khi cần. Bạn muốn hỏi về chủ đề nào?';
+
+      aiResult = {
+        success: true,
         question: cleanQuestion,
-        conversation
-      },
-      {
-        timeout: 75000,
-        headers: {
-          'Content-Type': 'application/json'
+        answer,
+        answer_text: answer,
+        sources: [],
+        verified: false,
+        matched: false,
+        faq_id: null,
+        category: null,
+        score: 0,
+        ai_generated: false,
+        grounding_status: 'conversation',
+        response_type: 'conversation',
+        needs_web: false
+      };
+    } else {
+      // Only send prior turns selected by the current chat and owned by this student.
+      const conversation = await vkuLoadConversation(studentId, req.body?.history_ids);
+
+      const webhookUrl =
+        process.env.N8N_WEBHOOK_URL ||
+        'http://localhost:5678/webhook/student-ai-gemini';
+
+      const startedAt = Date.now();
+      const response = await axios.post(
+        webhookUrl,
+        {
+          question: cleanQuestion,
+          conversation
+        },
+        {
+          timeout: 75000,
+          headers: {
+            'Content-Type': 'application/json'
+          }
         }
+      );
+
+      const rawAiResult = response.data;
+
+      if (
+        !rawAiResult ||
+        typeof rawAiResult !== 'object' ||
+        Array.isArray(rawAiResult) ||
+        rawAiResult.success === false ||
+        typeof rawAiResult.answer !== 'string' ||
+        !rawAiResult.answer.trim()
+      ) {
+        return res.status(502).json({
+          success: false,
+          message: 'Hệ thống AI trả về dữ liệu không hợp lệ.'
+        });
       }
-    );
 
-    const rawAiResult = response.data;
-
-    if (
-      !rawAiResult ||
-      typeof rawAiResult !== 'object' ||
-      Array.isArray(rawAiResult) ||
-      rawAiResult.success === false ||
-      typeof rawAiResult.answer !== 'string' ||
-      !rawAiResult.answer.trim()
-    ) {
-      return res.status(502).json({
-        success: false,
-        message: 'Hệ thống AI trả về dữ liệu không hợp lệ.'
+      const initial = await vkuResolveRagAnswer(rawAiResult, cleanQuestion, conversation);
+      aiResult = await vkuTryWebAnswer({
+        question: cleanQuestion, conversation, studentId, webhookUrl, initial, startedAt,
+        enabled: req.body?.web_search === true
       });
     }
-
-    const initial = await vkuResolveRagAnswer(rawAiResult, cleanQuestion, conversation);
-    const aiResult = await vkuTryWebAnswer({
-      question: cleanQuestion, conversation, studentId, webhookUrl, initial, startedAt,
-      enabled: req.body?.web_search === true
-    });
 
     try {
       // Lưu lịch sử theo tài khoản sinh viên

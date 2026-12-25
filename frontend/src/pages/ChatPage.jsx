@@ -134,7 +134,16 @@ function ChatPage() {
       });
 
       // Đọc dữ liệu Backend trả về
-      const data = await response.json();
+      // Xử lý an toàn phản hồi từ API hoặc reverse proxy
+      const data = await response.json().catch(() => null);
+
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error(
+          [502, 503, 504].includes(response.status)
+            ? 'Trợ lý AI tạm thời chưa phản hồi. Vui lòng thử lại sau.'
+            : 'Không nhận được phản hồi hợp lệ từ hệ thống. Vui lòng thử lại.'
+        );
+      }
 
       // Kiểm tra lỗi HTTP hoặc lỗi xử lý
       if (!response.ok || data.success === false) {
